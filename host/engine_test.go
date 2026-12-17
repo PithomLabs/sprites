@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PithomLabs/miniapp-studio/runtime/fx"
 	"github.com/PithomLabs/miniapp-studio/t1/durable"
 
 	"github.com/PithomLabs/sprites/miniapp"
@@ -120,12 +121,22 @@ func TestApprovalApplyOnce(t *testing.T) {
 		t.Fatal("unauthorized principal accepted")
 	}
 
-	// An allowlisted principal holding the permission but absent from this
-	// approval's approvers is refused by the approval authorizer.
-	if _, err := engine.RunDecide(ctx, "approver2", miniapp.DecideInput{
+	// An allowlisted principal holding the DELIVERY permission but absent
+	// from this approval's approvers is refused by the per-approval
+	// authorizer. The fx grant is armed here, test-only, so the failure
+	// cannot come from the framework permission layer.
+	grantDelivery(t, engine, "approver2")
+	_, err = engine.RunDecide(ctx, "approver2", miniapp.DecideInput{
 		ApprovalID: approvalID, Decision: "approve", ExpectedRevision: 1, EventID: "p1-approver2-1",
-	}); err == nil {
+	})
+	if err == nil {
 		t.Fatal("per-approval allowlist not enforced")
+	}
+	if !strings.Contains(err.Error(), "not an approver") {
+		t.Fatalf("err = %v, want the per-approval allowlist denial", err)
+	}
+	if strings.Contains(err.Error(), "permission denied") {
+		t.Fatalf("err = %v, refused by the framework layer instead of the allowlist", err)
 	}
 
 	// The authorized decision resumes the Flow and applies once.
@@ -408,5 +419,18 @@ VALUES ($1, $2, 'approval.request', '1', 'failed', 0, 0, '\x')`, Tenant, "approv
 	})
 	if got := double.count(); got != 2 {
 		t.Fatalf("cards = %d, want 2 (one per expired approval)", got)
+	}
+}
+
+// grantDelivery is test-only: it arms the K3 delivery permission for one
+// principal without touching the production grant wiring.
+func grantDelivery(t *testing.T, e *Engine, principal string) {
+	t.Helper()
+	grants, err := fx.NewGrantStore(e.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := grants.Grant(context.Background(), Tenant, principal, "op:approval.request", "approval.decide"); err != nil {
+		t.Fatal(err)
 	}
 }
