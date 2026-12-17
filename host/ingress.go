@@ -96,6 +96,11 @@ func NewIngressHandler(d IngressDeps) http.Handler {
 		d.Now = time.Now
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if d.TeamID == "" {
+			// Fail closed on unconfigured team identity.
+			http.Error(w, "ingress misconfigured", http.StatusInternalServerError)
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -151,8 +156,8 @@ func NewIngressHandler(d IngressDeps) http.Handler {
 			http.Error(w, "approval unavailable", http.StatusInternalServerError)
 			return
 		}
-		// Interaction identity: action_ts + user + approval, never action_id.
-		eventID := "slack:" + in.User.ID + ":" + action.ActionTS
+		// Interaction identity: user + approval + action_ts, never action_id.
+		eventID := "slack:" + in.User.ID + ":" + action.Value + ":" + action.ActionTS
 		if _, err := d.Decide(r.Context(), principal, miniapp.DecideInput{
 			ApprovalID: action.Value, Decision: decision,
 			ExpectedRevision: revision, EventID: eventID,

@@ -5,7 +5,7 @@ Miniapp Studio API v3 POC for durable human-in-the-loop approvals driven from Sl
 Design: `miniapp.design/v1` v6, digest `2bb57f01e6e438e97da78d485d32e65c0225dc0bb12d6f40a5ae696b471b3c06`,
 Sidekick artifact `art_606db28de2ac840067b9fdbb`.
 Approved implementer plan: `docs/plan_2way_p1.md`
-(sha256 `77c21ee279f86567266101f5dd58e517d0cc72e8d2ac81109399ec50d12cd282`).
+(sha256 `77c21ee279f86567266101f5dd58e517d0dc72e8d2ac81109399ec50d12cd282`).
 
 ## Scope
 
@@ -19,9 +19,12 @@ P1 proves the outbound half of a durable approval:
 - `approval.decide` (Class A) resolves the opaque `approval_id`, deduplicates the event,
   and delivers it through `sdk.DeliverEvent` in the same transaction.
 
-Inbound Slack (form-encoded payloads, signature verification, the three-second
-acknowledgement, public URL versus Socket Mode, signing-secret delivery) is **P2** and is
-not implemented here.
+Inbound Slack is implemented by the application-owned ingress handler
+(`host/ingress.go`): raw-body signature verification with a timestamp window,
+form payload parsing, Slack user to principal mapping, and durable delivery
+inside the three-second acknowledgement budget. The runnable service wiring
+(R5), the public URL, the signing secret and a live click remain pending
+explicit Owner authorization.
 
 ## Layout
 
@@ -71,7 +74,8 @@ leave a job unclaimed. The DSN file is never printed.
 |---|---|
 | Proven on the engine | card Effect, `Wait` parking, decision delivery, `TxApproval` apply-once, revision bump, duplicate convergence, stale-revision and unauthorized refusals |
 | Proven offline | registration contract, pinned capability identity, card carries only `approval_id`, decision wire parsing, Flow manifest fidelity, approved-plan digest |
-| NOT RUN | inbound Slack ingress (P2), signature verification, the three-second acknowledgement, a live Slack click |
+| NOT RUN | a live Owner click; public URL publication; the runnable production ingress service (R5) |
+| At-least-once | escalation delivery is at-least-once with durable retries; a duplicate is possible only when Slack accepted a post whose acknowledgement was lost |
 
 ## Notes
 

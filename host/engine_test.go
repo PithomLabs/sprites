@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,9 +26,10 @@ import (
 )
 
 type slackDouble struct {
-	mu   sync.Mutex
-	ts   int
-	hits int
+	mu       sync.Mutex
+	ts       int
+	hits     int
+	postFail int
 }
 
 func (d *slackDouble) handler() http.Handler {
@@ -36,6 +38,11 @@ func (d *slackDouble) handler() http.Handler {
 		defer d.mu.Unlock()
 		switch r.URL.Path {
 		case "/chat.postMessage":
+			if d.postFail > 0 {
+				d.postFail--
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
 			d.hits++
 			d.ts++
 			fmt.Fprintf(w, `{"ok":true,"ts":"170000000%d.0001","channel":"C1","message":{"user":"U0CSXSKFW6T","bot_id":"B0CTF546RSM"}}`, d.ts)
@@ -111,6 +118,14 @@ func TestApprovalApplyOnce(t *testing.T) {
 		ApprovalID: approvalID, Decision: "approve", ExpectedRevision: 1, EventID: "p1-intruder-1",
 	}); err == nil {
 		t.Fatal("unauthorized principal accepted")
+	}
+
+	// An allowlisted principal holding the permission but absent from this
+	// approval's approvers is refused by the approval authorizer.
+	if _, err := engine.RunDecide(ctx, "approver2", miniapp.DecideInput{
+		ApprovalID: approvalID, Decision: "approve", ExpectedRevision: 1, EventID: "p1-approver2-1",
+	}); err == nil {
+		t.Fatal("per-approval allowlist not enforced")
 	}
 
 	// The authorized decision resumes the Flow and applies once.
@@ -284,9 +299,16 @@ func TestIngressAppliesThroughEngine(t *testing.T) {
 	req.Header.Set("X-Slack-Request-Timestamp", ts)
 	req.Header.Set("X-Slack-Signature", sig)
 	rec := httptest.NewRecorder()
+	started := time.Now()
 	handler.ServeHTTP(rec, req)
+	elapsed := time.Since(started)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("ingress status = %d: %s", rec.Code, rec.Body.String())
+	}
+	// Real-database acknowledgement measurement: verify + tx + durable
+	// delivery must stay inside the three-second Slack budget.
+	if elapsed > 3*time.Second {
+		t.Fatalf("acknowledgement took %s with the real engine, budget is 3s", elapsed)
 	}
 	state, rev, err := engine.WaitState(ctx, approvalID)
 	if err != nil {
@@ -294,5 +316,97 @@ func TestIngressAppliesThroughEngine(t *testing.T) {
 	}
 	if state != "approved" || rev != 2 {
 		t.Fatalf("state/revision = %s/%d, want approved/2", state, rev)
+	}
+}
+
+// TestEscalationDeliveryGuarantees covers the durable at-least-once contract:
+// a failed post is retryable, concurrent callers post once, and a crashed
+// lease is recovered by the durable retry driver.
+func TestEscalationDeliveryGuarantees(t *testing.T) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		t.Skipf("no disposable PostgreSQL DSN: %v", err)
+	}
+	double := &slackDouble{}
+	srv := httptest.NewServer(double.handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	engine, err := New(ctx, Config{DSN: dsn, SlackGatewayURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	seed := func(id string) {
+		t.Helper()
+		if _, err := engine.pool.Exec(ctx, `INSERT INTO approval_requests
+(approval_id, exec_ref, signal, subject_id, subject_revision, subject_digest, channel_id, state)
+VALUES ($1, 'v1:seed', 'approval.decision', 'subj', 1, $2, 'C1', 'pending')`, id, strings.Repeat("d", 64)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.pool.Exec(ctx, `INSERT INTO miniapp_wait_expiries
+(tenant_id, operation, flow_key, signal, due) VALUES ($1, 'approval.request', $2, 'approval.decision', now() - interval '1 minute')`,
+			Tenant, "approval-flow:"+id); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := engine.pool.Exec(ctx, `INSERT INTO durable_workflows
+(tenant_id, id, kind, version, status, next_step, attempts, input)
+VALUES ($1, $2, 'approval.request', '1', 'failed', 0, 0, '\x')`, Tenant, "approval-flow:"+id); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	id := "apr-esc-" + time.Now().UTC().Format("150405.000000")
+	seed(id)
+
+	// 1. A failed post is surfaced and stays retryable (never a lost row).
+	double.postFail = 1
+	if posted, err := engine.EscalateIfExpired(ctx, id); err == nil || posted {
+		t.Fatalf("first post: posted=%v err=%v, want a surfaced failure", posted, err)
+	}
+	// 2. Concurrent retries post exactly once.
+	var wg sync.WaitGroup
+	var posted int32
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := engine.EscalateIfExpired(ctx, id)
+			if err == nil && ok {
+				atomic.AddInt32(&posted, 1)
+			}
+		}()
+	}
+	wg.Wait()
+	if posted != 1 {
+		t.Fatalf("concurrent posts = %d, want 1", posted)
+	}
+	if posted, err := engine.EscalateIfExpired(ctx, id); err != nil || posted {
+		t.Fatalf("posted row re-posted: posted=%v err=%v", posted, err)
+	}
+	if got := double.count(); got != 1 {
+		t.Fatalf("cards = %d, want 1", got)
+	}
+
+	// 3. Crash recovery: a pending lease left by a dead process is retried by
+	// the durable River driver.
+	id2 := id + "-crash"
+	seed(id2)
+	if _, err := engine.pool.Exec(ctx, `INSERT INTO approval_escalations
+(approval_id, revision, state, lease_until) VALUES ($1, 1, 'pending', now() - interval '1 minute')`, id2); err != nil {
+		t.Fatal(err)
+	}
+	n, err := engine.RecoverPendingEscalations(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("recovered = %d err=%v, want 1", n, err)
+	}
+	waitFor(t, "the recovered escalation", func() bool {
+		var state string
+		_ = engine.pool.QueryRow(ctx, `SELECT state FROM approval_escalations WHERE approval_id = $1`, id2).Scan(&state)
+		return state == "posted"
+	})
+	if got := double.count(); got != 2 {
+		t.Fatalf("cards = %d, want 2 (one per expired approval)", got)
 	}
 }

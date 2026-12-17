@@ -50,12 +50,12 @@ var FlowRef = sdk.Flow[FlowInput, string](App, "approval.request",
 			return "", err
 		}
 		parts := strings.Split(strings.ReplaceAll(string(raw.([]byte)), "\"", ""), "|")
-		decision := parts[1]
+		decision := parts[len(parts)-1]
 		state, err := sdk.TxApprovalAs(ctx, "apply-decision", "approval.decision", func(w sdk.Writer) (string, error) {
 			newState := map[string]string{"approve": "approved", "reject": "rejected", "request_changes": "changes_requested"}[decision]
 			_, err := w.DB().Exec(w.Context(),
 				`UPDATE approval_requests SET state = $2, subject_revision = subject_revision + 1, updated_at = now()
-WHERE approval_id = $1 AND state = 'pending'`, in.ApprovalID, newState)
+WHERE approval_id = $1 AND state = 'pending' AND $2 <> ''`, in.ApprovalID, newState)
 			if err != nil {
 				return "", err
 			}
@@ -87,12 +87,12 @@ func RunFlow(ctx sdk.Run, in FlowInput) (string, error) {
 		return "", err
 	}
 	parts := strings.Split(strings.ReplaceAll(string(raw.([]byte)), "\"", ""), "|")
-	decision := parts[1]
+	decision := parts[len(parts)-1]
 	state, err := sdk.TxApprovalAs(ctx, "apply-decision", "approval.decision", func(w sdk.Writer) (string, error) {
 		newState := map[string]string{"approve": "approved", "reject": "rejected", "request_changes": "changes_requested"}[decision]
 		_, err := w.DB().Exec(w.Context(),
 			`UPDATE approval_requests SET state = $2, subject_revision = subject_revision + 1, updated_at = now()
-WHERE approval_id = $1 AND state = 'pending'`, in.ApprovalID, newState)
+WHERE approval_id = $1 AND state = 'pending' AND $2 <> ''`, in.ApprovalID, newState)
 		if err != nil {
 			return "", err
 		}

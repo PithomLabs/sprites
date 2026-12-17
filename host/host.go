@@ -241,6 +241,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 			{Subject: Requester, Object: "op:approval.start", Operation: "approval.start"},
 			{Subject: Requester, Object: "op:approval.request", Operation: "start"},
 			{Subject: Approver, Object: "op:approval.decide", Operation: "approval.decide"},
+			{Subject: "approver2", Object: "op:approval.decide", Operation: "approval.decide"},
 		}),
 		Deliver: func(tx pgx.Tx, tenant, principal string) sdk.DeliverHook {
 			return host.DeliverHookFor(tx, enqueueClient, tenant, principal)
@@ -263,6 +264,9 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, flowWorker)
 	river.AddWorker(workers, &t1river.ResumeWorker{Runtime: host.DurableRuntimeForRiver()})
+	river.AddWorker(workers, &escalationWorker{run: func(ctx context.Context, approvalID string) (bool, error) {
+		return escalateOnce(ctx, pool, slackConn, approvalID)
+	}})
 	runner, err := t1river.NewRunner(pool, t1river.Config{
 		Queues: map[string]river.QueueConfig{
 			"default":          {MaxWorkers: 2},
@@ -360,8 +364,12 @@ func createPOCTables(ctx context.Context, pool *pgxpool.Pool) error {
 		`CREATE TABLE IF NOT EXISTS approval_escalations (
 			approval_id TEXT NOT NULL,
 			revision BIGINT NOT NULL,
+			state TEXT NOT NULL DEFAULT 'pending',
+			lease_until TIMESTAMPTZ,
+			attempts INT NOT NULL DEFAULT 0,
 			posted_ts TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			PRIMARY KEY (approval_id, revision))`,
 		`CREATE TABLE IF NOT EXISTS approval_decisions (
 			approval_id TEXT NOT NULL,
@@ -416,14 +424,20 @@ func (e *Engine) WorkflowStatus(ctx context.Context, workflowID string) (string,
 	return status, err
 }
 
-// EscalateIfExpired posts exactly one escalation card for an expired, still
-// pending approval whose Flow has settled. Durable deduplication is keyed by
-// the stable (approval_id, revision) identity, so retries never double-post.
-// This is host-owned operational notification, not Miniapp business logic.
+// EscalateIfExpired posts one escalation card for an expired, still pending
+// approval whose Flow has settled. Delivery is durable and at-least-once: a
+// lease-guarded pending row is claimed, the post runs, success records
+// posted, failure releases the lease so a retry can post again. Duplicates
+// are possible only when Slack accepted a post whose acknowledgement was
+// lost.
 func (e *Engine) EscalateIfExpired(ctx context.Context, approvalID string) (bool, error) {
+	return escalateOnce(ctx, e.pool, e.slackConn, approvalID)
+}
+
+func escalateOnce(ctx context.Context, pool *pgxpool.Pool, conn *fx.Conn, approvalID string) (bool, error) {
 	var state, channel string
 	var revision int64
-	if err := e.pool.QueryRow(ctx,
+	if err := pool.QueryRow(ctx,
 		`SELECT state, subject_revision, channel_id FROM approval_requests WHERE approval_id = $1`,
 		approvalID).Scan(&state, &revision, &channel); err != nil {
 		return false, err
@@ -433,7 +447,7 @@ func (e *Engine) EscalateIfExpired(ctx context.Context, approvalID string) (bool
 	}
 	workflowID := "approval-flow:" + approvalID
 	var due time.Time
-	if err := e.pool.QueryRow(ctx,
+	if err := pool.QueryRow(ctx,
 		`SELECT due FROM miniapp_wait_expiries WHERE tenant_id = $1 AND flow_key = $2 AND signal = 'approval.decision'`,
 		Tenant, workflowID).Scan(&due); err != nil {
 		return false, err
@@ -441,33 +455,106 @@ func (e *Engine) EscalateIfExpired(ctx context.Context, approvalID string) (bool
 	if time.Now().Before(due) {
 		return false, nil
 	}
-	status, err := e.WorkflowStatus(ctx, workflowID)
-	if err != nil {
+	var status string
+	if err := pool.QueryRow(ctx,
+		`SELECT status FROM durable_workflows WHERE tenant_id = $1 AND id = $2`, Tenant, workflowID).Scan(&status); err != nil {
 		return false, err
 	}
 	if status != "failed" && status != "canceled" {
 		return false, nil
 	}
-	rows, err := e.pool.Exec(ctx,
-		`INSERT INTO approval_escalations (approval_id, revision) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-		approvalID, revision)
+	// Claim: insert pending, or re-claim a pending row whose lease expired
+	// (crash or failed post recovery). A posted row is never re-claimed.
+	var claimed string
+	err := pool.QueryRow(ctx,
+		`INSERT INTO approval_escalations (approval_id, revision, state, lease_until)
+VALUES ($1, $2, 'pending', now() + interval '1 minute')
+ON CONFLICT (approval_id, revision) DO UPDATE
+SET lease_until = now() + interval '1 minute', attempts = approval_escalations.attempts + 1, updated_at = now()
+WHERE approval_escalations.state = 'pending'
+  AND (approval_escalations.lease_until IS NULL OR approval_escalations.lease_until < now())
+RETURNING approval_id`,
+		approvalID, revision).Scan(&claimed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil // posted already, or another worker holds the lease
+	}
 	if err != nil {
 		return false, err
 	}
-	if rows.RowsAffected() == 0 {
-		return false, nil
-	}
-	post, err := slackpoc.BotPostCapability().Call(ctx, e.slackConn, slackpoc.PostReq{
+	post, err := slackpoc.BotPostCapability().Call(ctx, conn, slackpoc.PostReq{
 		Channel: channel,
 		Text:    fmt.Sprintf("Approval %s expired without a decision (revision %d) - escalating", approvalID, revision),
 	}, sdk.EffectID("escalate-"+approvalID))
 	if err != nil {
+		// Release the lease so a durable retry can post; a failed post never
+		// leaves a success-looking row.
+		_, _ = pool.Exec(ctx,
+			`UPDATE approval_escalations SET lease_until = now() - interval '1 second', updated_at = now()
+WHERE approval_id = $1 AND revision = $2 AND state = 'pending'`, approvalID, revision)
 		return false, err
 	}
-	if _, err := e.pool.Exec(ctx,
-		`UPDATE approval_escalations SET posted_ts = $3 WHERE approval_id = $1 AND revision = $2`,
-		approvalID, revision, post.TS); err != nil {
+	if _, err := pool.Exec(ctx,
+		`UPDATE approval_escalations SET state = 'posted', posted_ts = $3, lease_until = NULL, updated_at = now()
+WHERE approval_id = $1 AND revision = $2`, approvalID, revision, post.TS); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// escalationArgs is one durable escalation retry.
+type escalationArgs struct {
+	// TenantID stamps the fenced River job (the runner refuses unstamped jobs).
+	TenantID   string `json:"tenant_id"`
+	ApprovalID string `json:"approval_id"`
+}
+
+func (escalationArgs) Kind() string { return "poc.escalation.retry" }
+
+type escalationWorker struct {
+	river.WorkerDefaults[escalationArgs]
+	run func(ctx context.Context, approvalID string) (bool, error)
+}
+
+func (w *escalationWorker) Work(ctx context.Context, job *river.Job[escalationArgs]) error {
+	_, err := w.run(ctx, job.Args.ApprovalID)
+	return err // River retries on error
+}
+
+// EnqueueEscalationRetry inserts one durable escalation retry job.
+func (e *Engine) EnqueueEscalationRetry(ctx context.Context, approvalID string) error {
+	_, err := e.enqueue.Insert(ctx, escalationArgs{TenantID: Tenant, ApprovalID: approvalID}, &river.InsertOpts{
+		Queue:      "default",
+		UniqueOpts: river.UniqueOpts{ByArgs: true},
+	})
+	return err
+}
+
+// RecoverPendingEscalations enqueues a durable retry for every pending
+// escalation whose lease expired (crash or failed post). This is the sweeper
+// entry point the R5 production service will call.
+func (e *Engine) RecoverPendingEscalations(ctx context.Context) (int, error) {
+	rows, err := e.pool.Query(ctx,
+		`SELECT approval_id FROM approval_escalations WHERE state = 'pending' AND (lease_until IS NULL OR lease_until < now())`)
+	if err != nil {
+		return 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, id := range ids {
+		if err := e.EnqueueEscalationRetry(ctx, id); err != nil {
+			return 0, err
+		}
+	}
+	return len(ids), nil
 }

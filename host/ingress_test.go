@@ -122,7 +122,7 @@ func TestIngressAckLatency(t *testing.T) {
 	}
 	got := f.decided[0]
 	if got.ApprovalID != "apr-1" || got.Decision != "approve" || got.ExpectedRevision != 3 ||
-		got.EventID != "slack:U1:1700000000.0001" {
+		got.EventID != "slack:U1:apr-1:1700000000.0001" {
 		t.Fatalf("delivered = %+v", got)
 	}
 }
@@ -147,6 +147,62 @@ func TestIngressRefusals(t *testing.T) {
 		rec := f.request(t, nil)
 		if rec.Code == http.StatusOK {
 			t.Fatalf("status = %d, want a failure status", rec.Code)
+		}
+	})
+	t.Run("wrong team is forbidden", func(t *testing.T) {
+		f := newIngressFixture(t, nil)
+		rec := f.requestPayload(t, `{"type":"block_actions","team":{"id":"T2"},"channel":{"id":"C1"},"user":{"id":"U1"},"actions":[{"action_id":"approve","value":"apr-1","action_ts":"1.1"}]}`, nil)
+		if rec.Code != http.StatusForbidden || len(f.decided) != 0 {
+			t.Fatalf("status = %d decided = %d", rec.Code, len(f.decided))
+		}
+	})
+	t.Run("disallowed channel is forbidden", func(t *testing.T) {
+		f := newIngressFixture(t, nil)
+		rec := f.requestPayload(t, `{"type":"block_actions","team":{"id":"T1"},"channel":{"id":"C-other"},"user":{"id":"U1"},"actions":[{"action_id":"approve","value":"apr-1","action_ts":"1.1"}]}`, nil)
+		if rec.Code != http.StatusForbidden || len(f.decided) != 0 {
+			t.Fatalf("status = %d decided = %d", rec.Code, len(f.decided))
+		}
+	})
+	t.Run("malformed payload is a bad request", func(t *testing.T) {
+		f := newIngressFixture(t, nil)
+		rec := f.requestPayload(t, `not-json`, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	})
+	t.Run("unsupported action is a bad request", func(t *testing.T) {
+		f := newIngressFixture(t, nil)
+		rec := f.requestPayload(t, `{"type":"block_actions","team":{"id":"T1"},"channel":{"id":"C1"},"user":{"id":"U1"},"actions":[{"action_id":"delete_everything","value":"apr-1","action_ts":"1.1"}]}`, nil)
+		if rec.Code != http.StatusBadRequest || len(f.decided) != 0 {
+			t.Fatalf("status = %d decided = %d", rec.Code, len(f.decided))
+		}
+	})
+	t.Run("non-POST is method not allowed", func(t *testing.T) {
+		f := newIngressFixture(t, nil)
+		req := httptest.NewRequest(http.MethodGet, "/slack/interactions", nil)
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	})
+	t.Run("oversized body is rejected", func(t *testing.T) {
+		f := newIngressFixture(t, nil)
+		big := "payload=" + strings.Repeat("a", MaxInteractionBytes+1024)
+		req := httptest.NewRequest(http.MethodPost, "/slack/interactions", strings.NewReader(big))
+		rec := httptest.NewRecorder()
+		f.h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("status = %d", rec.Code)
+		}
+	})
+	t.Run("empty team configuration fails closed", func(t *testing.T) {
+		h := NewIngressHandler(IngressDeps{SigningSecret: testSecret})
+		req := httptest.NewRequest(http.MethodPost, "/slack/interactions", strings.NewReader("payload=%7B%7D"))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("status = %d", rec.Code)
 		}
 	})
 }
