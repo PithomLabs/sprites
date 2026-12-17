@@ -55,10 +55,16 @@ func VerifySlackSignature(secret string, now time.Time, timestamp, signature str
 
 // SlackInteraction is the subset of a Block Kit interaction the ingress acts on.
 type SlackInteraction struct {
-	Type    string `json:"type"`
-	Team    struct{ ID string `json:"id"` } `json:"team"`
-	Channel struct{ ID string `json:"id"` } `json:"channel"`
-	User    struct{ ID string `json:"id"` } `json:"user"`
+	Type string `json:"type"`
+	Team struct {
+		ID string `json:"id"`
+	} `json:"team"`
+	Channel struct {
+		ID string `json:"id"`
+	} `json:"channel"`
+	User struct {
+		ID string `json:"id"`
+	} `json:"user"`
 	Actions []struct {
 		ActionID string `json:"action_id"`
 		Value    string `json:"value"`
