@@ -1,0 +1,285 @@
+# github.com/PithomLabs/miniapp v0.0.0-20261123181255-73351a801fc5
+## explicit; go 1.26.0
+github.com/PithomLabs/miniapp/audit
+github.com/PithomLabs/miniapp/internal/store
+# github.com/PithomLabs/miniapp-studio v0.2.2 => /home/chaschel/Documents/go/miniapp-studio-0.2.2
+## explicit; go 1.27.3
+github.com/PithomLabs/miniapp-studio/broker
+github.com/PithomLabs/miniapp-studio/connector
+github.com/PithomLabs/miniapp-studio/dbenv
+github.com/PithomLabs/miniapp-studio/flowtranslate
+github.com/PithomLabs/miniapp-studio/grants
+github.com/PithomLabs/miniapp-studio/migratedb
+github.com/PithomLabs/miniapp-studio/pgutil
+github.com/PithomLabs/miniapp-studio/receipts
+github.com/PithomLabs/miniapp-studio/secrets
+github.com/PithomLabs/miniapp-studio/wireschema
+# github.com/PithomLabs/miniapp-studio/kernel v0.2.2 => /home/chaschel/Documents/go/miniapp-studio-0.2.2/kernel
+## explicit; go 1.27.3
+github.com/PithomLabs/miniapp-studio/kernel/audit
+github.com/PithomLabs/miniapp-studio/kernel/authz
+github.com/PithomLabs/miniapp-studio/kernel/idempotency
+github.com/PithomLabs/miniapp-studio/kernel/identity
+github.com/PithomLabs/miniapp-studio/kernel/journal
+github.com/PithomLabs/miniapp-studio/kernel/minirun
+github.com/PithomLabs/miniapp-studio/kernel/pgstore
+github.com/PithomLabs/miniapp-studio/kernel/receipts
+github.com/PithomLabs/miniapp-studio/kernel/retry
+# github.com/PithomLabs/miniapp-studio/runtime v0.2.2 => /home/chaschel/Documents/go/miniapp-studio-0.2.2/runtime
+## explicit; go 1.27.3
+github.com/PithomLabs/miniapp-studio/runtime/execa
+github.com/PithomLabs/miniapp-studio/runtime/execb
+github.com/PithomLabs/miniapp-studio/runtime/fx
+github.com/PithomLabs/miniapp-studio/runtime/internal/agglock
+github.com/PithomLabs/miniapp-studio/runtime/internal/ids
+github.com/PithomLabs/miniapp-studio/runtime/internal/pgxadapt
+github.com/PithomLabs/miniapp-studio/runtime/internal/tenantctx
+# github.com/PithomLabs/miniapp-studio/sdk v0.2.2 => /home/chaschel/Documents/go/miniapp-studio-0.2.2/sdk
+## explicit; go 1.27.3
+github.com/PithomLabs/miniapp-studio/sdk
+github.com/PithomLabs/miniapp-studio/sdk/policy
+# github.com/PithomLabs/miniapp-studio/t1 v0.2.2 => /home/chaschel/Documents/go/miniapp-studio-0.2.2/t1
+## explicit; go 1.27.3
+github.com/PithomLabs/miniapp-studio/t1/durable
+github.com/PithomLabs/miniapp-studio/t1/identity
+github.com/PithomLabs/miniapp-studio/t1/observe
+github.com/PithomLabs/miniapp-studio/t1/river
+# github.com/cespare/xxhash/v2 v2.3.0
+## explicit; go 1.11
+github.com/cespare/xxhash/v2
+# github.com/go-logr/logr v1.4.4
+## explicit; go 1.18
+github.com/go-logr/logr
+github.com/go-logr/logr/funcr
+# github.com/go-logr/stdr v1.2.2
+## explicit; go 1.16
+github.com/go-logr/stdr
+# github.com/golang-migrate/migrate/v4 v4.20.1
+## explicit; go 1.25.11
+github.com/golang-migrate/migrate/v4
+github.com/golang-migrate/migrate/v4/database
+github.com/golang-migrate/migrate/v4/internal/url
+github.com/golang-migrate/migrate/v4/source
+github.com/golang-migrate/migrate/v4/source/file
+github.com/golang-migrate/migrate/v4/source/iofs
+# github.com/google/uuid v1.6.0
+## explicit
+github.com/google/uuid
+# github.com/jackc/pgpassfile v1.0.0
+## explicit; go 1.12
+github.com/jackc/pgpassfile
+# github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761
+## explicit; go 1.14
+github.com/jackc/pgservicefile
+# github.com/jackc/pgx/v5 v5.13.0
+## explicit; go 1.25.0
+github.com/jackc/pgx/v5
+github.com/jackc/pgx/v5/internal/iobufpool
+github.com/jackc/pgx/v5/internal/pgdatetime
+github.com/jackc/pgx/v5/internal/pgio
+github.com/jackc/pgx/v5/internal/sanitize
+github.com/jackc/pgx/v5/internal/stmtcache
+github.com/jackc/pgx/v5/pgconn
+github.com/jackc/pgx/v5/pgconn/ctxwatch
+github.com/jackc/pgx/v5/pgconn/internal/bgreader
+github.com/jackc/pgx/v5/pgproto3
+github.com/jackc/pgx/v5/pgtype
+github.com/jackc/pgx/v5/pgxpool
+github.com/jackc/pgx/v5/stdlib
+# github.com/jackc/puddle/v2 v2.2.4
+## explicit; go 1.19
+github.com/jackc/puddle/v2
+github.com/jackc/puddle/v2/internal/genstack
+# github.com/riverqueue/river v0.51.2
+## explicit; go 1.26.0
+github.com/riverqueue/river
+github.com/riverqueue/river/internal/dblist
+github.com/riverqueue/river/internal/dbunique
+github.com/riverqueue/river/internal/execution
+github.com/riverqueue/river/internal/jobcompleter
+github.com/riverqueue/river/internal/jobexecutor
+github.com/riverqueue/river/internal/jobstats
+github.com/riverqueue/river/internal/leadership
+github.com/riverqueue/river/internal/maintenance
+github.com/riverqueue/river/internal/notifier
+github.com/riverqueue/river/internal/notifylimiter
+github.com/riverqueue/river/internal/pluginconfig
+github.com/riverqueue/river/internal/pluginlookup
+github.com/riverqueue/river/internal/retrypolicy
+github.com/riverqueue/river/internal/rivercommon
+github.com/riverqueue/river/internal/riverplugin
+github.com/riverqueue/river/internal/util/chanutil
+github.com/riverqueue/river/internal/workunit
+github.com/riverqueue/river/rivermigrate
+# github.com/riverqueue/river/riverdriver v0.51.2
+## explicit; go 1.26.0
+github.com/riverqueue/river/riverdriver
+# github.com/riverqueue/river/riverdriver/riverpgxv5 v0.51.2
+## explicit; go 1.26.0
+github.com/riverqueue/river/riverdriver/riverpgxv5
+github.com/riverqueue/river/riverdriver/riverpgxv5/internal/dbsqlc
+# github.com/riverqueue/river/rivershared v0.51.2
+## explicit; go 1.26.0
+github.com/riverqueue/river/rivershared/baseservice
+github.com/riverqueue/river/rivershared/circuitbreaker
+github.com/riverqueue/river/rivershared/levenshtein
+github.com/riverqueue/river/rivershared/riverpilot
+github.com/riverqueue/river/rivershared/riversharedmaintenance
+github.com/riverqueue/river/rivershared/sqlctemplate
+github.com/riverqueue/river/rivershared/startstop
+github.com/riverqueue/river/rivershared/structtag
+github.com/riverqueue/river/rivershared/testsignal
+github.com/riverqueue/river/rivershared/uniquestates
+github.com/riverqueue/river/rivershared/util/dbutil
+github.com/riverqueue/river/rivershared/util/maputil
+github.com/riverqueue/river/rivershared/util/ptrutil
+github.com/riverqueue/river/rivershared/util/randutil
+github.com/riverqueue/river/rivershared/util/serviceutil
+github.com/riverqueue/river/rivershared/util/sliceutil
+github.com/riverqueue/river/rivershared/util/testutil
+github.com/riverqueue/river/rivershared/util/timeoututil
+github.com/riverqueue/river/rivershared/util/timeutil
+github.com/riverqueue/river/rivershared/util/valutil
+# github.com/riverqueue/river/rivertype v0.51.2
+## explicit; go 1.26.0
+github.com/riverqueue/river/rivertype
+# github.com/tidwall/gjson v1.20.0
+## explicit; go 1.23
+github.com/tidwall/gjson
+# github.com/tidwall/match v1.2.0
+## explicit; go 1.15
+github.com/tidwall/match
+# github.com/tidwall/pretty v1.2.1
+## explicit; go 1.16
+github.com/tidwall/pretty
+# github.com/tidwall/sjson v1.2.5
+## explicit; go 1.14
+github.com/tidwall/sjson
+# go.opentelemetry.io/auto/sdk v1.2.2
+## explicit; go 1.25.0
+go.opentelemetry.io/auto/sdk
+go.opentelemetry.io/auto/sdk/internal/telemetry
+# go.opentelemetry.io/otel v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel
+go.opentelemetry.io/otel/attribute
+go.opentelemetry.io/otel/attribute/internal
+go.opentelemetry.io/otel/attribute/internal/xxhash
+go.opentelemetry.io/otel/baggage
+go.opentelemetry.io/otel/codes
+go.opentelemetry.io/otel/internal/baggage
+go.opentelemetry.io/otel/internal/errorhandler
+go.opentelemetry.io/otel/internal/global
+go.opentelemetry.io/otel/propagation
+go.opentelemetry.io/otel/propagation/internal/hextable
+go.opentelemetry.io/otel/semconv/internal/metricpool
+go.opentelemetry.io/otel/semconv/v1.26.0
+go.opentelemetry.io/otel/semconv/v1.37.0
+go.opentelemetry.io/otel/semconv/v1.45.0
+go.opentelemetry.io/otel/semconv/v1.45.0/otelconv
+# go.opentelemetry.io/otel/exporters/stdout/stdoutlog v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/exporters/stdout/stdoutlog
+go.opentelemetry.io/otel/exporters/stdout/stdoutlog/internal
+go.opentelemetry.io/otel/exporters/stdout/stdoutlog/internal/counter
+go.opentelemetry.io/otel/exporters/stdout/stdoutlog/internal/observ
+go.opentelemetry.io/otel/exporters/stdout/stdoutlog/internal/x
+# go.opentelemetry.io/otel/exporters/stdout/stdoutmetric v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/exporters/stdout/stdoutmetric
+go.opentelemetry.io/otel/exporters/stdout/stdoutmetric/internal
+go.opentelemetry.io/otel/exporters/stdout/stdoutmetric/internal/counter
+go.opentelemetry.io/otel/exporters/stdout/stdoutmetric/internal/observ
+go.opentelemetry.io/otel/exporters/stdout/stdoutmetric/internal/x
+# go.opentelemetry.io/otel/exporters/stdout/stdouttrace v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/exporters/stdout/stdouttrace
+go.opentelemetry.io/otel/exporters/stdout/stdouttrace/internal
+go.opentelemetry.io/otel/exporters/stdout/stdouttrace/internal/counter
+go.opentelemetry.io/otel/exporters/stdout/stdouttrace/internal/observ
+go.opentelemetry.io/otel/exporters/stdout/stdouttrace/internal/x
+# go.opentelemetry.io/otel/log v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/log
+go.opentelemetry.io/otel/log/embedded
+go.opentelemetry.io/otel/log/noop
+# go.opentelemetry.io/otel/log/global v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/log/global
+# go.opentelemetry.io/otel/metric v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/metric
+go.opentelemetry.io/otel/metric/embedded
+go.opentelemetry.io/otel/metric/noop
+# go.opentelemetry.io/otel/sdk v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/sdk
+go.opentelemetry.io/otel/sdk/instrumentation
+go.opentelemetry.io/otel/sdk/internal/attrnorm
+go.opentelemetry.io/otel/sdk/internal/x
+go.opentelemetry.io/otel/sdk/resource
+go.opentelemetry.io/otel/sdk/trace
+go.opentelemetry.io/otel/sdk/trace/internal/env
+go.opentelemetry.io/otel/sdk/trace/internal/observ
+go.opentelemetry.io/otel/sdk/trace/tracetest
+# go.opentelemetry.io/otel/sdk/log v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/sdk/log
+go.opentelemetry.io/otel/sdk/log/internal/attrnorm
+go.opentelemetry.io/otel/sdk/log/internal/counter
+go.opentelemetry.io/otel/sdk/log/internal/observ
+go.opentelemetry.io/otel/sdk/log/internal/x
+# go.opentelemetry.io/otel/sdk/metric v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/sdk/metric
+go.opentelemetry.io/otel/sdk/metric/exemplar
+go.opentelemetry.io/otel/sdk/metric/internal
+go.opentelemetry.io/otel/sdk/metric/internal/aggregate
+go.opentelemetry.io/otel/sdk/metric/internal/attrnorm
+go.opentelemetry.io/otel/sdk/metric/internal/finish
+go.opentelemetry.io/otel/sdk/metric/internal/observ
+go.opentelemetry.io/otel/sdk/metric/internal/reservoir
+go.opentelemetry.io/otel/sdk/metric/metricdata
+# go.opentelemetry.io/otel/trace v1.48.0
+## explicit; go 1.26.0
+go.opentelemetry.io/otel/trace
+go.opentelemetry.io/otel/trace/embedded
+go.opentelemetry.io/otel/trace/internal/telemetry
+go.opentelemetry.io/otel/trace/noop
+# golang.org/x/sync v0.25.0
+## explicit; go 1.26.0
+golang.org/x/sync/errgroup
+golang.org/x/sync/semaphore
+# golang.org/x/sys v0.50.0
+## explicit; go 1.26.0
+golang.org/x/sys/unix
+golang.org/x/sys/windows
+golang.org/x/sys/windows/registry
+# golang.org/x/text v0.44.0
+## explicit; go 1.26.0
+golang.org/x/text/cases
+golang.org/x/text/internal
+golang.org/x/text/internal/language
+golang.org/x/text/internal/language/compact
+golang.org/x/text/internal/tag
+golang.org/x/text/language
+golang.org/x/text/runes
+golang.org/x/text/secure/bidirule
+golang.org/x/text/secure/precis
+golang.org/x/text/transform
+golang.org/x/text/unicode/bidi
+golang.org/x/text/unicode/norm
+golang.org/x/text/width
+# pithom.dev/slack-approvals/miniapp v0.0.0 => ./miniapp
+## explicit; go 1.27.3
+pithom.dev/slack-approvals/miniapp
+# pithom.dev/slack-poc/miniapp v0.0.0 => ../slack-poc/miniapp
+## explicit; go 1.27.3
+pithom.dev/slack-poc/miniapp
+# github.com/PithomLabs/miniapp-studio => /home/chaschel/Documents/go/miniapp-studio-0.2.2
+# github.com/PithomLabs/miniapp-studio/kernel => /home/chaschel/Documents/go/miniapp-studio-0.2.2/kernel
+# github.com/PithomLabs/miniapp-studio/runtime => /home/chaschel/Documents/go/miniapp-studio-0.2.2/runtime
+# github.com/PithomLabs/miniapp-studio/sdk => /home/chaschel/Documents/go/miniapp-studio-0.2.2/sdk
+# github.com/PithomLabs/miniapp-studio/t1 => /home/chaschel/Documents/go/miniapp-studio-0.2.2/t1
+# pithom.dev/slack-approvals/miniapp => ./miniapp
+# pithom.dev/slack-poc/miniapp => ../slack-poc/miniapp

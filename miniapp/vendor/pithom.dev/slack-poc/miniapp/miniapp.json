@@ -1,0 +1,93 @@
+{
+  "id": "slack-connector-poc",
+  "owner": "PithomLabs",
+  "workflows": [
+    {
+      "id": "trigger",
+      "class": "A",
+      "files": [
+        "trigger.go",
+        "app.go"
+      ],
+      "substrate": "go",
+      "database": "neon",
+      "role": "2b",
+      "target": "sprite",
+      "isolated_task": true
+    },
+    {
+      "id": "proof",
+      "class": "B",
+      "files": [
+        "proof.go",
+        "slack.go",
+        "delivery.go",
+        "app.go"
+      ],
+      "substrate": "river",
+      "database": "neon",
+      "role": "2b",
+      "target": "sprite",
+      "isolated_task": true,
+      "egress_restricted": true
+    }
+  ],
+  "allow_modules": [
+    "pithom.dev/slack-poc/miniapp",
+    "github.com/PithomLabs/miniapp-studio/sdk",
+    "github.com/PithomLabs/miniapp-studio/kernel",
+    "github.com/riverqueue",
+    "github.com/jackc",
+    "golang.org/x",
+    "github.com/tidwall"
+  ],
+  "contract": {
+    "fingerprint": "sha256:d6c3ff52fd3a7e3dc310a4699bd5caeb6c15799600a32f8925260fd33dbdbef1",
+    "operations": [
+      {
+        "name": "slack.connector.proof",
+        "class": "B",
+        "permission": "slack.proof",
+        "logical_key": true,
+        "key_fingerprint": "sha256:4e96123f1eac68ab1cdfb79f03fef2f0b576eeb884b1a6fcf2d069179035d46c",
+        "uses": [
+          "BotRead",
+          "UserRead",
+          "BotPost",
+          "UserPost"
+        ],
+        "version": 1,
+        "input_type": "ProofInput",
+        "sites": [
+          {
+            "site": "bot.post",
+            "verb": "Effect",
+            "capability": "BotPost"
+          },
+          {
+            "site": "user.post",
+            "verb": "Effect",
+            "capability": "UserPost"
+          }
+        ]
+      },
+      {
+        "name": "slack.proof.start",
+        "class": "A",
+        "permission": "slack.proof.start",
+        "logical_key": true,
+        "key_fingerprint": "sha256:a33e5f02f06d142fb9506b58151e524a0f6987f31aae18e465557113ec03c387",
+        "uses": [],
+        "version": 0,
+        "input_type": "StartInput",
+        "result_type": "string",
+        "sites": [
+          {
+            "verb": "Start"
+          }
+        ]
+      }
+    ],
+    "signals": []
+  }
+}

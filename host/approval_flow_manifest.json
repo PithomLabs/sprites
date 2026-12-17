@@ -1,0 +1,28 @@
+{
+  "flow": "approval.request",
+  "handler": "literal@flow.go:41",
+  "sites": [
+    {
+      "name": "post-card",
+      "verb": "Effect",
+      "capability": "slack.bot.message.post"
+    },
+    {
+      "name": "await-decision",
+      "verb": "Wait",
+      "signal": "approval.decision"
+    },
+    {
+      "name": "apply-decision",
+      "verb": "Tx",
+      "approval": "approval.decision"
+    },
+    {
+      "name": "post-final",
+      "verb": "Effect",
+      "capability": "slack.bot.message.post"
+    }
+  ],
+  "fingerprint": "sha256:8bff4e50fd90e288db93df8ef3aa43d9ac2da99e247cabc2e4ba4f7424c0e402",
+  "subset": "flowtranslate/v1"
+}

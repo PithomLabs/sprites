@@ -1,0 +1,391 @@
+// Package host composes the P1 approval executor: the Miniapp Studio runtime
+// (execa, fx, execb, the durable runtime) plus the Slack Bot capability. It is
+// deployment wiring, never Miniapp business logic.
+package host
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"github.com/riverqueue/river/rivermigrate"
+
+	"github.com/PithomLabs/miniapp-studio/kernel/audit"
+	"github.com/PithomLabs/miniapp-studio/kernel/authz"
+	"github.com/PithomLabs/miniapp-studio/kernel/minirun"
+	kpgstore "github.com/PithomLabs/miniapp-studio/kernel/pgstore"
+	"github.com/PithomLabs/miniapp-studio/kernel/retry"
+	"github.com/PithomLabs/miniapp-studio/runtime/execa"
+	"github.com/PithomLabs/miniapp-studio/runtime/execb"
+	"github.com/PithomLabs/miniapp-studio/runtime/fx"
+	sdk "github.com/PithomLabs/miniapp-studio/sdk"
+	"github.com/PithomLabs/miniapp-studio/sdk/policy"
+	"github.com/PithomLabs/miniapp-studio/t1/durable"
+	t1river "github.com/PithomLabs/miniapp-studio/t1/river"
+
+	"pithom.dev/slack-approvals/miniapp"
+	slackpoc "pithom.dev/slack-poc/miniapp"
+)
+
+const (
+	Tenant    = "poc"
+	Requester = "requester"
+	Approver  = "approver"
+)
+
+// Config is the host wiring input.
+type Config struct {
+	DSN             string
+	SlackGatewayURL string
+}
+
+// ConfigFromEnv reads POC_DB_DSN_FILE (or TEST_DATABASE_URL) and
+// SLACK_BOT_GATEWAY_URL.
+func ConfigFromEnv() (Config, error) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
+	return Config{
+		DSN:             dsn,
+		SlackGatewayURL: strings.TrimSuffix(os.Getenv("SLACK_BOT_GATEWAY_URL"), "/"),
+	}, nil
+}
+
+// DSNFromEnv resolves the database DSN without printing it.
+func DSNFromEnv() (string, error) {
+	if f := os.Getenv("POC_DB_DSN_FILE"); f != "" {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return "", fmt.Errorf("host: read POC_DB_DSN_FILE: %w", err)
+		}
+		if dsn := strings.TrimSpace(string(raw)); dsn != "" {
+			return dsn, nil
+		}
+		return "", errors.New("host: POC_DB_DSN_FILE is empty")
+	}
+	if dsn := os.Getenv("TEST_DATABASE_URL"); dsn != "" {
+		return dsn, nil
+	}
+	return "", errors.New("host: no database DSN (set POC_DB_DSN_FILE or TEST_DATABASE_URL)")
+}
+
+// Engine is one composed P1 runtime.
+type Engine struct {
+	pool  *pgxpool.Pool
+	k6    *kpgstore.Store
+	host  *execb.Host
+	store *durable.PGStore
+	river t1river.Runner
+	exec  *execa.Executor
+	mu    sync.Mutex
+}
+
+// New composes the runtime over a disposable PostgreSQL and creates the POC
+// tables.
+func New(ctx context.Context, cfg Config) (*Engine, error) {
+	if cfg.SlackGatewayURL == "" {
+		return nil, errors.New("host: SLACK_BOT_GATEWAY_URL required")
+	}
+	pool, err := pgxpool.New(ctx, cfg.DSN)
+	if err != nil {
+		return nil, fmt.Errorf("host: pool: %w", err)
+	}
+	fail := func(err error) (*Engine, error) {
+		pool.Close()
+		return nil, err
+	}
+	if err := migrateRiver(ctx, pool); err != nil {
+		return fail(err)
+	}
+	k6, err := kpgstore.Open(ctx, cfg.DSN)
+	if err != nil {
+		return fail(fmt.Errorf("host: kernel store: %w", err))
+	}
+	if err := k6.Migrate(ctx); err != nil {
+		k6.Close()
+		return fail(fmt.Errorf("host: kernel migrate: %w", err))
+	}
+	if _, err := durable.MigrateUp(ctx, pool); err != nil {
+		k6.Close()
+		return fail(fmt.Errorf("host: durable migrate: %w", err))
+	}
+	for _, m := range []func(context.Context, *pgxpool.Pool) error{
+		execa.MigrateTestDB, fx.MigrateTestDB, execb.MigrateTestDB,
+	} {
+		if err := m(ctx, pool); err != nil {
+			k6.Close()
+			return fail(err)
+		}
+	}
+	if err := createPOCTables(ctx, pool); err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	for _, tbl := range []string{"miniapp_command_results", "miniapp_job_intake", "miniapp_start_attribution",
+		"river_job", "kernel_audit_events", "kernel_idempotency", "kernel_effects", "kernel_attempts",
+		"kernel_receipts", "miniapp_effect_attempt_authz", "miniapp_effect_grants", "miniapp_step_markers",
+		"durable_workflows", "durable_steps", "durable_signals", "miniapp_exec_refs",
+		"miniapp_delivery_identities", "miniapp_approval_bindings", "miniapp_approval_accepts",
+		"miniapp_version_adoptions", "miniapp_wait_expiries",
+		"approval_requests", "approval_approvers", "approval_deliveries", "approval_decisions"} {
+		if _, err := pool.Exec(ctx, `TRUNCATE `+tbl); err != nil {
+			k6.Close()
+			return fail(fmt.Errorf("host: truncate %s: %w", tbl, err))
+		}
+	}
+
+	grants, err := fx.NewGrantStore(pool)
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	for _, g := range [3]string{} {
+		_ = g
+	}
+	for _, g := range [][3]string{
+		{Requester, "op:approval.request", "approval.request"},
+		{Approver, "op:approval.request", "approval.decide"},
+	} {
+		if err := grants.Grant(ctx, Tenant, g[0], g[1], g[2]); err != nil {
+			k6.Close()
+			return fail(err)
+		}
+	}
+	stores := &minirun.Stores{Idempotency: k6.Idempotency(), Journal: k6.Journal(),
+		Receipts: k6.Receipts(), Audit: k6.Sink(), Authz: grants, Atomic: k6}
+	driver, err := fx.NewDriver(stores, pool, grants, policy.Default(), retry.Policy{
+		MaxAttempts: 4, InitialBackoff: time.Millisecond, Multiplier: 1, MaxBackoff: 10 * time.Millisecond,
+	})
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	driver.Sleep = func(context.Context, time.Duration) error { return nil }
+	host, err := execb.NewHost(driver, pool, k6.Idempotency(), policy.Default())
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	host.BindGrants(grants)
+	enqueueClient, err := river.NewClient(riverpgxv5.New(pool), &river.Config{})
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	slackConn, err := fx.NewConn(&http.Client{Timeout: 10 * time.Second}, cfg.SlackGatewayURL, 1<<20)
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	if err := execb.BindCapability(host, slackpoc.BotPostCapability(), slackpoc.BotPostDeclaration(), slackConn); err != nil {
+		k6.Close()
+		return fail(err)
+	}
+
+	dstore, err := durable.NewPGStore(pool)
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	auditSink := &audit.Memory{}
+	rt, err := durable.NewRuntime(durable.Config{
+		Store: dstore, Claims: k6.Idempotency(), Audit: auditSink, Receipts: k6.Receipts(),
+		ClaimTTL:      time.Second,
+		EnqueueResume: host.EnqueueResumeFor(enqueueClient),
+	})
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	host.BindFlowRuntime(rt, dstore, auditSink)
+	if err := execb.BindFlow(host, miniapp.App, execb.FlowBinding[miniapp.FlowInput, string]{
+		Ref: miniapp.FlowRef, Spec: miniapp.FlowSpec(), Manifest: ApprovalFlowManifest(), Handler: miniapp.RunFlow,
+	}); err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	def, err := host.DefinitionFor("approval.request")
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	if err := rt.Register(def); err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	if err := execb.BindApproval(host, "approval.request", execb.ApprovalBinding[miniapp.FlowInput, string, miniapp.SubjectView]{
+		Name: miniapp.ApprovalSignal, Permission: "approval.decide",
+		Binder: miniapp.BindApprovalSubject, Authorize: miniapp.AuthorizeDecision,
+		Expiry: miniapp.ApprovalExpiry,
+	}); err != nil {
+		k6.Close()
+		return fail(err)
+	}
+
+	host.BindRiverClient(enqueueClient)
+	exec, err := execa.New(execa.Config{
+		Pool: pool, Pol: policy.Default(), App: miniapp.App, River: enqueueClient,
+		Auth: authz.NewStaticPolicy([]authz.Grant{
+			{Subject: Requester, Object: "op:approval.start", Operation: "approval.start"},
+			{Subject: Requester, Object: "op:approval.request", Operation: "start"},
+			{Subject: Approver, Object: "op:approval.decide", Operation: "approval.decide"},
+		}),
+		Deliver: func(tx pgx.Tx, tenant, principal string) sdk.DeliverHook {
+			return host.DeliverHookFor(tx, enqueueClient, tenant, principal)
+		},
+	})
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	if err := execa.BindFlow(exec, miniapp.FlowRef, miniapp.FlowSpec()); err != nil {
+		k6.Close()
+		return fail(err)
+	}
+
+	flowWorker, err := execb.NewFlowWorker(host, pool)
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	workers := river.NewWorkers()
+	river.AddWorker(workers, flowWorker)
+	river.AddWorker(workers, &t1river.ResumeWorker{Runtime: host.DurableRuntimeForRiver()})
+	runner, err := t1river.NewRunner(pool, t1river.Config{
+		Queues: map[string]river.QueueConfig{
+			"default":          {MaxWorkers: 2},
+			execa.QueueFlows:   {MaxWorkers: 2},
+			execb.QueueResumes: {MaxWorkers: 2},
+		},
+		Workers:  workers,
+		Auth:     pocTenantAuth{},
+		Claims:   k6.Idempotency(),
+		LeaseTTL: time.Minute,
+	})
+	if err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	if err := runner.Start(ctx); err != nil {
+		k6.Close()
+		return fail(err)
+	}
+	return &Engine{pool: pool, k6: k6, host: host, store: dstore, river: runner, exec: exec}, nil
+}
+
+// Close stops delivery and releases the database.
+func (e *Engine) Close() {
+	if e == nil {
+		return
+	}
+	if e.river != nil {
+		_ = e.river.Stop(context.Background())
+	}
+	if e.k6 != nil {
+		e.k6.Close()
+	}
+	if e.pool != nil {
+		e.pool.Close()
+	}
+}
+
+// RunStart invokes the Class A start command.
+func (e *Engine) RunStart(ctx context.Context, in miniapp.StartInput) (string, error) {
+	op := execa.CommandOp[miniapp.StartInput, string]{Ref: miniapp.StartRef, Spec: miniapp.StartSpec(), Handler: miniapp.Start}
+	return execa.InvokeCommand(ctx, e.exec, op, Tenant, Requester, in)
+}
+
+// RunDecide invokes the Class A decision command as principal.
+func (e *Engine) RunDecide(ctx context.Context, principal string, in miniapp.DecideInput) (string, error) {
+	op := execa.CommandOp[miniapp.DecideInput, string]{Ref: miniapp.DecideRef, Spec: miniapp.DecideSpec(), Handler: miniapp.Decide}
+	return execa.InvokeCommand(ctx, e.exec, op, Tenant, principal, in)
+}
+
+// WaitState polls the approval row until it leaves pending (or times out).
+func (e *Engine) WaitState(ctx context.Context, approvalID string) (string, int64, error) {
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		var state string
+		var rev int64
+		err := e.pool.QueryRow(ctx, `SELECT state, subject_revision FROM approval_requests WHERE approval_id = $1`, approvalID).Scan(&state, &rev)
+		if err == nil && state != "pending" {
+			return state, rev, nil
+		}
+		if time.Now().After(deadline) {
+			return state, rev, fmt.Errorf("host: approval %s stayed %q", approvalID, state)
+		}
+		select {
+		case <-ctx.Done():
+			return "", 0, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func createPOCTables(ctx context.Context, pool *pgxpool.Pool) error {
+	for _, ddl := range []string{
+		`CREATE TABLE IF NOT EXISTS approval_requests (
+			approval_id TEXT PRIMARY KEY,
+			exec_ref TEXT NOT NULL,
+			signal TEXT NOT NULL,
+			subject_id TEXT NOT NULL,
+			subject_revision BIGINT NOT NULL,
+			subject_digest TEXT NOT NULL,
+			channel_id TEXT NOT NULL,
+			state TEXT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+		`CREATE TABLE IF NOT EXISTS approval_approvers (
+			approval_id TEXT NOT NULL,
+			principal TEXT NOT NULL,
+			PRIMARY KEY (approval_id, principal))`,
+		`CREATE TABLE IF NOT EXISTS approval_deliveries (
+			approval_id TEXT NOT NULL,
+			event_id TEXT NOT NULL,
+			delivered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			PRIMARY KEY (approval_id, event_id))`,
+		`CREATE TABLE IF NOT EXISTS approval_decisions (
+			approval_id TEXT NOT NULL,
+			event_id TEXT NOT NULL,
+			decision TEXT NOT NULL,
+			applied_revision BIGINT NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			PRIMARY KEY (approval_id, event_id))`,
+	} {
+		if _, err := pool.Exec(ctx, ddl); err != nil {
+			return fmt.Errorf("host: create POC tables: %w", err)
+		}
+	}
+	return nil
+}
+
+func migrateRiver(ctx context.Context, pool *pgxpool.Pool) error {
+	m, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	if err != nil {
+		return fmt.Errorf("host: river migrate: %w", err)
+	}
+	if _, err := m.Migrate(ctx, rivermigrate.DirectionUp, nil); err != nil {
+		return fmt.Errorf("host: river migrate: %w", err)
+	}
+	return nil
+}
+
+// pocTenantAuth accepts the POC tenant only.
+type pocTenantAuth struct{}
+
+func (pocTenantAuth) VerifyTenant(_ context.Context, tenant string) error {
+	if tenant == Tenant {
+		return nil
+	}
+	return t1river.ErrTenantUnknown
+}

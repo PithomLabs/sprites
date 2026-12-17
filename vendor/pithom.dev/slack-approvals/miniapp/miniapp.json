@@ -1,0 +1,118 @@
+{
+  "id": "slack-approvals",
+  "owner": "PithomLabs",
+  "workflows": [
+    {
+      "id": "commands",
+      "class": "A",
+      "files": [
+        "commands.go",
+        "app.go",
+        "approval.go"
+      ],
+      "substrate": "go",
+      "database": "neon",
+      "role": "2b",
+      "target": "machine"
+    },
+    {
+      "id": "approval-flow",
+      "class": "D",
+      "files": [
+        "flow.go",
+        "delivery.go"
+      ],
+      "substrate": "pgnative",
+      "database": "neon",
+      "role": "2b",
+      "target": "machine",
+      "crash_tests": [
+        "crash_test.go"
+      ]
+    }
+  ],
+  "allow_modules": [
+    "pithom.dev/slack-approvals/miniapp",
+    "pithom.dev/slack-poc/miniapp",
+    "github.com/PithomLabs/miniapp-studio/sdk",
+    "github.com/PithomLabs/miniapp-studio/kernel",
+    "github.com/PithomLabs/miniapp-studio/t1",
+    "github.com/riverqueue",
+    "github.com/jackc",
+    "golang.org/x",
+    "github.com/tidwall"
+  ],
+  "contract": {
+    "fingerprint": "sha256:7c1c7ff76398b2f3dfd6c41b2a0c7d516b20aa4b77c426a38c9980f8c2bf6ea3",
+    "operations": [
+      {
+        "name": "approval.start",
+        "class": "A",
+        "permission": "approval.start",
+        "logical_key": true,
+        "key_fingerprint": "sha256:96189796d69b770bb4089404e5db831ad8ca5d0cf33c6ca0bb1c0c7a23ed10de",
+        "uses": [],
+        "version": 0,
+        "input_type": "StartInput",
+        "result_type": "string",
+        "sites": [
+          {
+            "verb": "Start"
+          }
+        ]
+      },
+      {
+        "name": "approval.decide",
+        "class": "A",
+        "permission": "approval.decide",
+        "logical_key": true,
+        "key_fingerprint": "sha256:f56378c982237985b60e76e41544331c20fe8307bd39959c97af2319f6896886",
+        "uses": [],
+        "version": 0,
+        "input_type": "DecideInput",
+        "result_type": "string",
+        "sites": []
+      },
+      {
+        "name": "approval.request",
+        "class": "D",
+        "permission": "approval.request",
+        "logical_key": true,
+        "key_fingerprint": "sha256:babaf5cfaddaee05e7c61939df85b6f888365e64766ebc3b8c6c348e4ab28502",
+        "uses": [
+          "slackPost"
+        ],
+        "version": 1,
+        "input_type": "FlowInput",
+        "result_type": "string",
+        "sites": [
+          {
+            "site": "post-card",
+            "verb": "Effect",
+            "capability": "slackPost"
+          },
+          {
+            "site": "await-decision",
+            "verb": "Wait"
+          },
+          {
+            "site": "post-final",
+            "verb": "Effect",
+            "capability": "slackPost"
+          }
+        ]
+      }
+    ],
+    "signals": [
+      {
+        "name": "approval.decision",
+        "type_args": 3,
+        "mode": "once",
+        "bind": true,
+        "auth": true,
+        "expiry": true,
+        "auth_print": "external:AuthorizeDecision"
+      }
+    ]
+  }
+}
