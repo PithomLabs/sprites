@@ -90,15 +90,39 @@ type Engine struct {
 	slackConn *fx.Conn
 	enqueue   *river.Client[pgx.Tx]
 	mu        sync.Mutex
+	closed    bool
 }
 
 // New composes the runtime over a disposable PostgreSQL and creates the POC
 // tables.
+// composeOptions separates test bootstrap from production composition.
+type composeOptions struct {
+	// truncate enables the destructive test reset; production never sets it.
+	truncate bool
+	// fxApprovers receive the effect-delivery grant for approval.decide.
+	fxApprovers []string
+	// staticSubjects receive the ingress permission in the static policy.
+	staticSubjects []string
+	// sweep arms the periodic escalation recovery job (production).
+	sweep bool
+}
+
+// New composes the TEST runtime: destructive reset and test principals.
 func New(ctx context.Context, cfg Config) (*Engine, error) {
-	if cfg.SlackGatewayURL == "" {
+	return compose(ctx, cfg.DSN, cfg.SlackGatewayURL, composeOptions{
+		truncate:       true,
+		fxApprovers:    []string{Approver},
+		staticSubjects: []string{Approver, "approver2"},
+	})
+}
+
+// compose builds the runtime. Bootstrap behavior is explicit: production never
+// truncates, seeds or drops.
+func compose(ctx context.Context, dsn, slackGatewayURL string, opts composeOptions) (*Engine, error) {
+	if slackGatewayURL == "" {
 		return nil, errors.New("host: SLACK_BOT_GATEWAY_URL required")
 	}
-	pool, err := pgxpool.New(ctx, cfg.DSN)
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		return nil, fmt.Errorf("host: pool: %w", err)
 	}
@@ -109,7 +133,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	if err := migrateRiver(ctx, pool); err != nil {
 		return fail(err)
 	}
-	k6, err := kpgstore.Open(ctx, cfg.DSN)
+	k6, err := kpgstore.Open(ctx, dsn)
 	if err != nil {
 		return fail(fmt.Errorf("host: kernel store: %w", err))
 	}
@@ -133,16 +157,18 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		k6.Close()
 		return fail(err)
 	}
-	for _, tbl := range []string{"miniapp_command_results", "miniapp_job_intake", "miniapp_start_attribution",
-		"river_job", "kernel_audit_events", "kernel_idempotency", "kernel_effects", "kernel_attempts",
-		"kernel_receipts", "miniapp_effect_attempt_authz", "miniapp_effect_grants", "miniapp_step_markers",
-		"durable_workflows", "durable_steps", "durable_signals", "miniapp_exec_refs",
-		"miniapp_delivery_identities", "miniapp_approval_bindings", "miniapp_approval_accepts",
-		"miniapp_version_adoptions", "miniapp_wait_expiries",
-		"approval_requests", "approval_approvers", "approval_deliveries", "approval_decisions", "approval_escalations"} {
-		if _, err := pool.Exec(ctx, `TRUNCATE `+tbl); err != nil {
-			k6.Close()
-			return fail(fmt.Errorf("host: truncate %s: %w", tbl, err))
+	if opts.truncate {
+		for _, tbl := range []string{"miniapp_command_results", "miniapp_job_intake", "miniapp_start_attribution",
+			"river_job", "kernel_audit_events", "kernel_idempotency", "kernel_effects", "kernel_attempts",
+			"kernel_receipts", "miniapp_effect_attempt_authz", "miniapp_effect_grants", "miniapp_step_markers",
+			"durable_workflows", "durable_steps", "durable_signals", "miniapp_exec_refs",
+			"miniapp_delivery_identities", "miniapp_approval_bindings", "miniapp_approval_accepts",
+			"miniapp_version_adoptions", "miniapp_wait_expiries",
+			"approval_requests", "approval_approvers", "approval_deliveries", "approval_decisions", "approval_escalations"} {
+			if _, err := pool.Exec(ctx, `TRUNCATE `+tbl); err != nil {
+				k6.Close()
+				return fail(fmt.Errorf("host: truncate %s: %w", tbl, err))
+			}
 		}
 	}
 
@@ -151,14 +177,12 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		k6.Close()
 		return fail(err)
 	}
-	for _, g := range [3]string{} {
-		_ = g
+	if err := grants.Grant(ctx, Tenant, Requester, "op:approval.request", "approval.request"); err != nil {
+		k6.Close()
+		return fail(err)
 	}
-	for _, g := range [][3]string{
-		{Requester, "op:approval.request", "approval.request"},
-		{Approver, "op:approval.request", "approval.decide"},
-	} {
-		if err := grants.Grant(ctx, Tenant, g[0], g[1], g[2]); err != nil {
+	for _, a := range opts.fxApprovers {
+		if err := grants.Grant(ctx, Tenant, a, "op:approval.request", "approval.decide"); err != nil {
 			k6.Close()
 			return fail(err)
 		}
@@ -184,7 +208,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		k6.Close()
 		return fail(err)
 	}
-	slackConn, err := fx.NewConn(&http.Client{Timeout: 10 * time.Second}, cfg.SlackGatewayURL, 1<<20)
+	slackConn, err := fx.NewConn(&http.Client{Timeout: 10 * time.Second}, slackGatewayURL, 1<<20)
 	if err != nil {
 		k6.Close()
 		return fail(err)
@@ -237,12 +261,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	host.BindRiverClient(enqueueClient)
 	exec, err := execa.New(execa.Config{
 		Pool: pool, Pol: policy.Default(), App: miniapp.App, River: enqueueClient,
-		Auth: authz.NewStaticPolicy([]authz.Grant{
-			{Subject: Requester, Object: "op:approval.start", Operation: "approval.start"},
-			{Subject: Requester, Object: "op:approval.request", Operation: "start"},
-			{Subject: Approver, Object: "op:approval.decide", Operation: "approval.decide"},
-			{Subject: "approver2", Object: "op:approval.decide", Operation: "approval.decide"},
-		}),
+		Auth: authz.NewStaticPolicy(policyGrants(opts.staticSubjects)),
 		Deliver: func(tx pgx.Tx, tenant, principal string) sdk.DeliverHook {
 			return host.DeliverHookFor(tx, enqueueClient, tenant, principal)
 		},
@@ -267,6 +286,11 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 	river.AddWorker(workers, &escalationWorker{run: func(ctx context.Context, approvalID string) (bool, error) {
 		return escalateOnce(ctx, pool, slackConn, approvalID)
 	}})
+	if opts.sweep {
+		river.AddWorker(workers, &sweepWorker{run: func(ctx context.Context) (int, error) {
+			return recoverPending(ctx, pool, enqueueClient)
+		}})
+	}
 	runner, err := t1river.NewRunner(pool, t1river.Config{
 		Queues: map[string]river.QueueConfig{
 			"default":          {MaxWorkers: 2},
@@ -277,6 +301,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		Auth:     pocTenantAuth{},
 		Claims:   k6.Idempotency(),
 		LeaseTTL: time.Minute,
+		Periodic: periodicJobs(opts.sweep),
 	})
 	if err != nil {
 		k6.Close()
@@ -295,6 +320,13 @@ func (e *Engine) Close() {
 	if e == nil {
 		return
 	}
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.closed = true
+	e.mu.Unlock()
 	if e.river != nil {
 		_ = e.river.Stop(context.Background())
 	}
@@ -368,6 +400,7 @@ func createPOCTables(ctx context.Context, pool *pgxpool.Pool) error {
 			lease_until TIMESTAMPTZ,
 			attempts INT NOT NULL DEFAULT 0,
 			posted_ts TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '',
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			PRIMARY KEY (approval_id, revision))`,
@@ -467,8 +500,8 @@ func escalateOnce(ctx context.Context, pool *pgxpool.Pool, conn *fx.Conn, approv
 	// (crash or failed post recovery). A posted row is never re-claimed.
 	var claimed string
 	err := pool.QueryRow(ctx,
-		`INSERT INTO approval_escalations (approval_id, revision, state, lease_until)
-VALUES ($1, $2, 'pending', now() + interval '1 minute')
+		`INSERT INTO approval_escalations (approval_id, revision, state, lease_until, attempts)
+VALUES ($1, $2, 'pending', now() + interval '1 minute', 1)
 ON CONFLICT (approval_id, revision) DO UPDATE
 SET lease_until = now() + interval '1 minute', attempts = approval_escalations.attempts + 1, updated_at = now()
 WHERE approval_escalations.state = 'pending'
@@ -486,11 +519,17 @@ RETURNING approval_id`,
 		Text:    fmt.Sprintf("Approval %s expired without a decision (revision %d) - escalating", approvalID, revision),
 	}, sdk.EffectID("escalate-"+approvalID))
 	if err != nil {
-		// Release the lease so a durable retry can post; a failed post never
-		// leaves a success-looking row.
-		_, _ = pool.Exec(ctx,
-			`UPDATE approval_escalations SET lease_until = now() - interval '1 second', updated_at = now()
-WHERE approval_id = $1 AND revision = $2 AND state = 'pending'`, approvalID, revision)
+		// Release the lease so a durable retry can post; at the attempt limit
+		// the row is dead-lettered with its error instead of retrying forever.
+		if _, derr := pool.Exec(ctx,
+			`UPDATE approval_escalations
+SET state = CASE WHEN attempts >= $3 THEN 'dead' ELSE state END,
+    lease_until = CASE WHEN attempts >= $3 THEN NULL ELSE now() - interval '1 second' END,
+    last_error = $4, updated_at = now()
+WHERE approval_id = $1 AND revision = $2 AND state = 'pending'`,
+			approvalID, revision, MaxEscalationAttempts, err.Error()); derr != nil {
+			return false, derr
+		}
 		return false, err
 	}
 	if _, err := pool.Exec(ctx,
@@ -522,7 +561,11 @@ func (w *escalationWorker) Work(ctx context.Context, job *river.Job[escalationAr
 
 // EnqueueEscalationRetry inserts one durable escalation retry job.
 func (e *Engine) EnqueueEscalationRetry(ctx context.Context, approvalID string) error {
-	_, err := e.enqueue.Insert(ctx, escalationArgs{TenantID: Tenant, ApprovalID: approvalID}, &river.InsertOpts{
+	return enqueueEscalationRetry(ctx, e.enqueue, approvalID)
+}
+
+func enqueueEscalationRetry(ctx context.Context, client *river.Client[pgx.Tx], approvalID string) error {
+	_, err := client.Insert(ctx, escalationArgs{TenantID: Tenant, ApprovalID: approvalID}, &river.InsertOpts{
 		Queue:      "default",
 		UniqueOpts: river.UniqueOpts{ByArgs: true},
 	})
@@ -533,28 +576,18 @@ func (e *Engine) EnqueueEscalationRetry(ctx context.Context, approvalID string) 
 // escalation whose lease expired (crash or failed post). This is the sweeper
 // entry point the R5 production service will call.
 func (e *Engine) RecoverPendingEscalations(ctx context.Context) (int, error) {
-	rows, err := e.pool.Query(ctx,
-		`SELECT approval_id FROM approval_escalations WHERE state = 'pending' AND (lease_until IS NULL OR lease_until < now())`)
-	if err != nil {
-		return 0, err
+	return recoverPending(ctx, e.pool, e.enqueue)
+}
+
+// policyGrants is the ingress permission set: the requester may start, and
+// each configured approver may decide. No default subjects.
+func policyGrants(approvers []string) []authz.Grant {
+	out := []authz.Grant{
+		{Subject: Requester, Object: "op:approval.start", Operation: "approval.start"},
+		{Subject: Requester, Object: "op:approval.request", Operation: "start"},
 	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
+	for _, a := range approvers {
+		out = append(out, authz.Grant{Subject: a, Object: "op:approval.decide", Operation: "approval.decide"})
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return 0, err
-	}
-	for _, id := range ids {
-		if err := e.EnqueueEscalationRetry(ctx, id); err != nil {
-			return 0, err
-		}
-	}
-	return len(ids), nil
+	return out
 }

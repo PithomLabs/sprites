@@ -349,24 +349,7 @@ func TestEscalationDeliveryGuarantees(t *testing.T) {
 	}
 	defer engine.Close()
 
-	seed := func(id string) {
-		t.Helper()
-		if _, err := engine.pool.Exec(ctx, `INSERT INTO approval_requests
-(approval_id, exec_ref, signal, subject_id, subject_revision, subject_digest, channel_id, state)
-VALUES ($1, 'v1:seed', 'approval.decision', 'subj', 1, $2, 'C1', 'pending')`, id, strings.Repeat("d", 64)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := engine.pool.Exec(ctx, `INSERT INTO miniapp_wait_expiries
-(tenant_id, operation, flow_key, signal, due) VALUES ($1, 'approval.request', $2, 'approval.decision', now() - interval '1 minute')`,
-			Tenant, "approval-flow:"+id); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := engine.pool.Exec(ctx, `INSERT INTO durable_workflows
-(tenant_id, id, kind, version, status, next_step, attempts, input)
-VALUES ($1, $2, 'approval.request', '1', 'failed', 0, 0, '\x')`, Tenant, "approval-flow:"+id); err != nil {
-			t.Fatal(err)
-		}
-	}
+	seed := func(id string) { seedExpiredApproval(t, ctx, engine, id) }
 
 	id := "apr-esc-" + time.Now().UTC().Format("150405.000000")
 	seed(id)
@@ -431,6 +414,125 @@ func grantDelivery(t *testing.T, e *Engine, principal string) {
 		t.Fatal(err)
 	}
 	if err := grants.Grant(context.Background(), Tenant, principal, "op:approval.request", "approval.decide"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestEscalationDeadLetter proves the bounded retry contract: after
+// MaxEscalationAttempts failed posts the row is dead-lettered with its error,
+// and no further attempt posts.
+func TestEscalationDeadLetter(t *testing.T) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		t.Skipf("no disposable PostgreSQL DSN: %v", err)
+	}
+	double := &slackDouble{}
+	srv := httptest.NewServer(double.handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	engine, err := New(ctx, Config{DSN: dsn, SlackGatewayURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	id := "apr-dead-" + time.Now().UTC().Format("150405.000000")
+	seedExpiredApproval(t, ctx, engine, id)
+	double.postFail = MaxEscalationAttempts
+	for i := 0; i < MaxEscalationAttempts; i++ {
+		if _, err := engine.EscalateIfExpired(ctx, id); err == nil {
+			t.Fatalf("attempt %d: post failure not surfaced", i+1)
+		}
+	}
+	escalations, err := engine.Escalations(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found *Escalation
+	for i := range escalations {
+		if escalations[i].ApprovalID == id {
+			found = &escalations[i]
+		}
+	}
+	if found == nil || found.State != "dead" || found.Attempts < MaxEscalationAttempts || found.LastError == "" {
+		t.Fatalf("escalation = %+v, want dead with attempts and error", found)
+	}
+	if posted, err := engine.EscalateIfExpired(ctx, id); err != nil || posted {
+		t.Fatalf("dead row re-posted: posted=%v err=%v", posted, err)
+	}
+	if got := double.count(); got != 0 {
+		t.Fatalf("cards = %d, want 0 (every post failed)", got)
+	}
+}
+
+// TestRestartRecoveryAfterCrash proves the periodic sweep recovers a pending
+// escalation left by a dead process once the service starts again.
+func TestRestartRecoveryAfterCrash(t *testing.T) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		t.Skipf("no disposable PostgreSQL DSN: %v", err)
+	}
+	double := &slackDouble{}
+	srv := httptest.NewServer(double.handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	// A crashed process leaves a pending lease behind.
+	first, err := New(ctx, Config{DSN: dsn, SlackGatewayURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := "apr-restart-" + time.Now().UTC().Format("150405.000000")
+	seedExpiredApproval(t, ctx, first, id)
+	if _, err := first.pool.Exec(ctx, `INSERT INTO approval_escalations
+(approval_id, revision, state, lease_until, attempts) VALUES ($1, 1, 'pending', now() - interval '1 minute', 1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+
+	// The production service starts: its periodic sweep (RunOnStart) recovers it.
+	service, err := NewService(ctx, ServiceConfig{
+		DSN: dsn, SigningSecret: "s", TeamID: "T1", ChannelID: "C1",
+		BotGatewayURL: srv.URL, Principals: map[string]string{"U1": "owner"},
+		Approvers: []string{"owner"}, Addr: ":0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	waitFor(t, "the sweep to recover the escalation", func() bool {
+		var state string
+		_ = service.pool.QueryRow(ctx, `SELECT state FROM approval_escalations WHERE approval_id = $1`, id).Scan(&state)
+		return state == "posted"
+	})
+	if got := double.count(); got != 1 {
+		t.Fatalf("cards = %d, want exactly 1", got)
+	}
+
+	// Graceful shutdown is idempotent.
+	service.Close()
+	service.Close()
+}
+
+// seedExpiredApproval writes the rows escalateOnce reads: a pending approval,
+// an expired wait and a settled (failed) Flow.
+func seedExpiredApproval(t *testing.T, ctx context.Context, engine *Engine, id string) {
+	t.Helper()
+	if _, err := engine.pool.Exec(ctx, `INSERT INTO approval_requests
+(approval_id, exec_ref, signal, subject_id, subject_revision, subject_digest, channel_id, state)
+VALUES ($1, 'v1:seed', 'approval.decision', 'subj', 1, $2, 'C1', 'pending')`, id, strings.Repeat("d", 64)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.pool.Exec(ctx, `INSERT INTO miniapp_wait_expiries
+(tenant_id, operation, flow_key, signal, due) VALUES ($1, 'approval.request', $2, 'approval.decision', now() - interval '1 minute')`,
+		Tenant, "approval-flow:"+id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engine.pool.Exec(ctx, `INSERT INTO durable_workflows
+(tenant_id, id, kind, version, status, next_step, attempts, input)
+VALUES ($1, $2, 'approval.request', '1', 'failed', 0, 0, '\x')`, Tenant, "approval-flow:"+id); err != nil {
 		t.Fatal(err)
 	}
 }
