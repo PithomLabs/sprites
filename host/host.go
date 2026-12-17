@@ -32,7 +32,7 @@ import (
 	"github.com/PithomLabs/miniapp-studio/t1/durable"
 	t1river "github.com/PithomLabs/miniapp-studio/t1/river"
 
-	"pithom.dev/slack-approvals/miniapp"
+	"github.com/PithomLabs/sprites/miniapp"
 	slackpoc "pithom.dev/slack-poc/miniapp"
 )
 
@@ -81,13 +81,15 @@ func DSNFromEnv() (string, error) {
 
 // Engine is one composed P1 runtime.
 type Engine struct {
-	pool  *pgxpool.Pool
-	k6    *kpgstore.Store
-	host  *execb.Host
-	store *durable.PGStore
-	river t1river.Runner
-	exec  *execa.Executor
-	mu    sync.Mutex
+	pool      *pgxpool.Pool
+	k6        *kpgstore.Store
+	host      *execb.Host
+	store     *durable.PGStore
+	river     t1river.Runner
+	exec      *execa.Executor
+	slackConn *fx.Conn
+	enqueue   *river.Client[pgx.Tx]
+	mu        sync.Mutex
 }
 
 // New composes the runtime over a disposable PostgreSQL and creates the POC
@@ -137,7 +139,7 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		"durable_workflows", "durable_steps", "durable_signals", "miniapp_exec_refs",
 		"miniapp_delivery_identities", "miniapp_approval_bindings", "miniapp_approval_accepts",
 		"miniapp_version_adoptions", "miniapp_wait_expiries",
-		"approval_requests", "approval_approvers", "approval_deliveries", "approval_decisions"} {
+		"approval_requests", "approval_approvers", "approval_deliveries", "approval_decisions", "approval_escalations"} {
 		if _, err := pool.Exec(ctx, `TRUNCATE `+tbl); err != nil {
 			k6.Close()
 			return fail(fmt.Errorf("host: truncate %s: %w", tbl, err))
@@ -280,7 +282,8 @@ func New(ctx context.Context, cfg Config) (*Engine, error) {
 		k6.Close()
 		return fail(err)
 	}
-	return &Engine{pool: pool, k6: k6, host: host, store: dstore, river: runner, exec: exec}, nil
+	return &Engine{pool: pool, k6: k6, host: host, store: dstore, river: runner, exec: exec,
+		slackConn: slackConn, enqueue: enqueueClient}, nil
 }
 
 // Close stops delivery and releases the database.
@@ -354,6 +357,12 @@ func createPOCTables(ctx context.Context, pool *pgxpool.Pool) error {
 			event_id TEXT NOT NULL,
 			delivered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			PRIMARY KEY (approval_id, event_id))`,
+		`CREATE TABLE IF NOT EXISTS approval_escalations (
+			approval_id TEXT NOT NULL,
+			revision BIGINT NOT NULL,
+			posted_ts TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			PRIMARY KEY (approval_id, revision))`,
 		`CREATE TABLE IF NOT EXISTS approval_decisions (
 			approval_id TEXT NOT NULL,
 			event_id TEXT NOT NULL,
@@ -388,4 +397,77 @@ func (pocTenantAuth) VerifyTenant(_ context.Context, tenant string) error {
 		return nil
 	}
 	return t1river.ErrTenantUnknown
+}
+
+// EnqueueResume inserts one durable-resume job through the framework's River
+// topology (the same path delivery uses).
+func (e *Engine) EnqueueResume(ctx context.Context, workflowID string) error {
+	_, err := e.enqueue.Insert(ctx, &t1river.ResumeArgs{
+		TenantArgs: t1river.TenantArgs{TenantID: Tenant},
+		WorkflowID: workflowID,
+	}, &river.InsertOpts{Queue: execb.QueueResumes})
+	return err
+}
+
+// WorkflowStatus reads the durable workflow status.
+func (e *Engine) WorkflowStatus(ctx context.Context, workflowID string) (string, error) {
+	var status string
+	err := e.pool.QueryRow(ctx, `SELECT status FROM durable_workflows WHERE tenant_id = $1 AND id = $2`, Tenant, workflowID).Scan(&status)
+	return status, err
+}
+
+// EscalateIfExpired posts exactly one escalation card for an expired, still
+// pending approval whose Flow has settled. Durable deduplication is keyed by
+// the stable (approval_id, revision) identity, so retries never double-post.
+// This is host-owned operational notification, not Miniapp business logic.
+func (e *Engine) EscalateIfExpired(ctx context.Context, approvalID string) (bool, error) {
+	var state, channel string
+	var revision int64
+	if err := e.pool.QueryRow(ctx,
+		`SELECT state, subject_revision, channel_id FROM approval_requests WHERE approval_id = $1`,
+		approvalID).Scan(&state, &revision, &channel); err != nil {
+		return false, err
+	}
+	if state != "pending" {
+		return false, nil
+	}
+	workflowID := "approval-flow:" + approvalID
+	var due time.Time
+	if err := e.pool.QueryRow(ctx,
+		`SELECT due FROM miniapp_wait_expiries WHERE tenant_id = $1 AND flow_key = $2 AND signal = 'approval.decision'`,
+		Tenant, workflowID).Scan(&due); err != nil {
+		return false, err
+	}
+	if time.Now().Before(due) {
+		return false, nil
+	}
+	status, err := e.WorkflowStatus(ctx, workflowID)
+	if err != nil {
+		return false, err
+	}
+	if status != "failed" && status != "canceled" {
+		return false, nil
+	}
+	rows, err := e.pool.Exec(ctx,
+		`INSERT INTO approval_escalations (approval_id, revision) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+		approvalID, revision)
+	if err != nil {
+		return false, err
+	}
+	if rows.RowsAffected() == 0 {
+		return false, nil
+	}
+	post, err := slackpoc.BotPostCapability().Call(ctx, e.slackConn, slackpoc.PostReq{
+		Channel: channel,
+		Text:    fmt.Sprintf("Approval %s expired without a decision (revision %d) - escalating", approvalID, revision),
+	}, sdk.EffectID("escalate-"+approvalID))
+	if err != nil {
+		return false, err
+	}
+	if _, err := e.pool.Exec(ctx,
+		`UPDATE approval_escalations SET posted_ts = $3 WHERE approval_id = $1 AND revision = $2`,
+		approvalID, revision, post.TS); err != nil {
+		return false, err
+	}
+	return true, nil
 }

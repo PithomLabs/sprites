@@ -112,7 +112,7 @@ WHERE approval_id = $1 AND state = 'pending'`, in.ApprovalID, newState)
 
 // CardText is the card's notification fallback text.
 func CardText(in StartInput) string {
-	return fmt.Sprintf("Approval requested: %s (revision %d)", in.SubjectID, in.Revision)
+	return fmt.Sprintf("Approval requested: %s (revision %d, risk %s)", in.SubjectID, in.Revision, in.Risk)
 }
 
 // CardBlocks is the Block Kit card. Button values carry ONLY the opaque
@@ -120,8 +120,8 @@ func CardText(in StartInput) string {
 func CardBlocks(in StartInput) json.RawMessage {
 	blocks := []map[string]any{
 		{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": fmt.Sprintf(
-			"*Approval requested*\nSubject: `%s`\nRevision: %d\nDigest: `%s`\nApproval: `%s`",
-			in.SubjectID, in.Revision, in.Digest, in.ApprovalID)}},
+			"*Approval requested*\nSubject: `%s`\nRevision: %d\nRisk: %s\nDigest: `%s`\nApproval: `%s`",
+			in.SubjectID, in.Revision, in.Risk, in.Digest, in.ApprovalID)}},
 		{"type": "actions", "block_id": "approval-actions", "elements": []map[string]any{
 			{"type": "button", "action_id": "approve", "style": "primary",
 				"text": map[string]any{"type": "plain_text", "text": "Approve"}, "value": in.ApprovalID},

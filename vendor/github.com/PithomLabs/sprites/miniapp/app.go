@@ -24,6 +24,7 @@ type StartInput struct {
 	SubjectID  string `json:"subject_id"`
 	Revision   int64  `json:"revision"`
 	Digest     string `json:"digest"`
+	Risk       string `json:"risk"`
 	ChannelID  string `json:"channel_id"`
 }
 

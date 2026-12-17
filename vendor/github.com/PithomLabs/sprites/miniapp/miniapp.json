@@ -32,7 +32,7 @@
     }
   ],
   "allow_modules": [
-    "pithom.dev/slack-approvals/miniapp",
+    "github.com/PithomLabs/sprites/miniapp",
     "pithom.dev/slack-poc/miniapp",
     "github.com/PithomLabs/miniapp-studio/sdk",
     "github.com/PithomLabs/miniapp-studio/kernel",

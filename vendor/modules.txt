@@ -44,6 +44,9 @@ github.com/PithomLabs/miniapp-studio/t1/durable
 github.com/PithomLabs/miniapp-studio/t1/identity
 github.com/PithomLabs/miniapp-studio/t1/observe
 github.com/PithomLabs/miniapp-studio/t1/river
+# github.com/PithomLabs/sprites/miniapp v0.0.0 => ./miniapp
+## explicit; go 1.27.3
+github.com/PithomLabs/sprites/miniapp
 # github.com/cespare/xxhash/v2 v2.3.0
 ## explicit; go 1.11
 github.com/cespare/xxhash/v2
@@ -270,9 +273,6 @@ golang.org/x/text/transform
 golang.org/x/text/unicode/bidi
 golang.org/x/text/unicode/norm
 golang.org/x/text/width
-# pithom.dev/slack-approvals/miniapp v0.0.0 => ./miniapp
-## explicit; go 1.27.3
-pithom.dev/slack-approvals/miniapp
 # pithom.dev/slack-poc/miniapp v0.0.0 => ../slack-poc/miniapp
 ## explicit; go 1.27.3
 pithom.dev/slack-poc/miniapp
@@ -281,5 +281,5 @@ pithom.dev/slack-poc/miniapp
 # github.com/PithomLabs/miniapp-studio/runtime => /home/chaschel/Documents/go/miniapp-studio-0.2.2/runtime
 # github.com/PithomLabs/miniapp-studio/sdk => /home/chaschel/Documents/go/miniapp-studio-0.2.2/sdk
 # github.com/PithomLabs/miniapp-studio/t1 => /home/chaschel/Documents/go/miniapp-studio-0.2.2/t1
-# pithom.dev/slack-approvals/miniapp => ./miniapp
+# github.com/PithomLabs/sprites/miniapp => ./miniapp
 # pithom.dev/slack-poc/miniapp => ../slack-poc/miniapp

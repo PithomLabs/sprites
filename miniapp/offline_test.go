@@ -57,7 +57,7 @@ func TestPinnedCapabilityIdentity(t *testing.T) {
 }
 
 func TestCardBlocksCarryOnlyApprovalID(t *testing.T) {
-	in := StartInput{ApprovalID: "apr-1", SubjectID: "subj-1", Revision: 7, Digest: "abcdef"}
+	in := StartInput{ApprovalID: "apr-1", SubjectID: "subj-1", Revision: 7, Digest: "abcdef", Risk: "medium"}
 	raw := CardBlocks(in)
 	var blocks []map[string]any
 	if err := json.Unmarshal(raw, &blocks); err != nil {
@@ -82,8 +82,10 @@ func TestCardBlocksCarryOnlyApprovalID(t *testing.T) {
 			t.Errorf("card leaks %q", forbidden)
 		}
 	}
-	if !strings.Contains(string(raw), "subj-1") || !strings.Contains(string(raw), "abcdef") {
-		t.Error("card must show the subject and digest")
+	for _, shown := range []string{"subj-1", "abcdef", "medium"} {
+		if !strings.Contains(string(raw), shown) {
+			t.Errorf("card must show %q", shown)
+		}
 	}
 }
 
