@@ -8,7 +8,7 @@ action="${1:?usage: deploy.sh sync|build|service|verify}"
 
 case "$action" in
 sync)
-  tar --exclude=.git --exclude=vendor -C "$ROOT" -cf - . |
+  tar --exclude=.git -C "$ROOT" -cf - . |
     sprite exec -s "$SPRITE" --stdin -- bash -lc "mkdir -p $REMOTE && tar -C $REMOTE -xf -"
   sprite exec -s "$SPRITE" --no-stdin -- bash -lc "cd $REMOTE && scripts/sprite-env.sh"
   ;;

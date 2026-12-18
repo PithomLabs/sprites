@@ -13,6 +13,11 @@ tasks:
     cmds:
       - ./scripts/preflight.sh
 
+  slack:identity:
+    desc: Verify the Slack app identity behind the Bot connector (ids only, never secrets)
+    cmds:
+      - ./scripts/slack-identity.sh
+
   deploy:
     desc: Sync, build, install and verify the supervised ingress service
     cmds:
