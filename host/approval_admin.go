@@ -94,3 +94,37 @@ func (e *Engine) addApprovers(ctx context.Context, approvalID string, approvers 
 	}
 	return tx.Commit(ctx)
 }
+
+// ApprovalStatus is one approval's durable state (no secrets).
+type ApprovalStatus struct {
+	ApprovalID      string
+	State           string
+	Revision        int64
+	Deliveries      int
+	EscalationState string
+}
+
+// NewestApprovalID returns the most recently created approval id.
+func (e *Engine) NewestApprovalID(ctx context.Context) (string, error) {
+	var id string
+	err := e.pool.QueryRow(ctx, `SELECT approval_id FROM approval_requests ORDER BY created_at DESC LIMIT 1`).Scan(&id)
+	return id, err
+}
+
+// ApprovalStatus reads the approval, its delivery count and its escalation state.
+func (e *Engine) ApprovalStatus(ctx context.Context, approvalID string) (ApprovalStatus, error) {
+	st := ApprovalStatus{ApprovalID: approvalID}
+	if err := e.pool.QueryRow(ctx,
+		`SELECT state, subject_revision FROM approval_requests WHERE approval_id = $1`, approvalID).
+		Scan(&st.State, &st.Revision); err != nil {
+		return ApprovalStatus{}, err
+	}
+	if err := e.pool.QueryRow(ctx,
+		`SELECT count(*) FROM approval_deliveries WHERE approval_id = $1`, approvalID).Scan(&st.Deliveries); err != nil {
+		return ApprovalStatus{}, err
+	}
+	_ = e.pool.QueryRow(ctx,
+		`SELECT state FROM approval_escalations WHERE approval_id = $1 ORDER BY revision DESC LIMIT 1`, approvalID).
+		Scan(&st.EscalationState)
+	return st, nil
+}

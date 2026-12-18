@@ -1,0 +1,62 @@
+version: '3'
+
+# Development and verification tasks (repeatable, idempotent).
+
+vars:
+  WORKSPACE: '/home/chaschel/Documents/go/sprites/slack-approvals'
+  STUDIO_RELEASE: '/home/chaschel/Documents/go/miniapp-studio-0.2.2'
+  SIDEKICK: '/home/chaschel/Documents/go/sidekick'
+
+tasks:
+  build:
+    desc: Build both modules
+    cmds:
+      - go build ./...
+      - cd miniapp && go build ./...
+
+  test:
+    desc: Offline tests, both modules
+    cmds:
+      - go test ./...
+      - cd miniapp && go test ./...
+
+  integration:
+    desc: Engine integration tests (disposable PostgreSQL 18 via POC_DB_DSN_FILE)
+    cmds:
+      - go test -tags integration ./host/ -v -count=1 -timeout 1500s
+
+  contract:
+    desc: Miniapp Studio contract check for miniapp/
+    cmds:
+      - cd {{.STUDIO_RELEASE}} && go run ./cmd/studio contract check {{.WORKSPACE}}/miniapp
+
+  admit:
+    desc: Miniapp Studio admission for miniapp/
+    cmds:
+      - cd {{.SIDEKICK}}/tools && GOWORK=off go run ./admit -dev-studio-root {{.STUDIO_RELEASE}} {{.WORKSPACE}}/miniapp
+
+  vendor:
+    desc: Regenerate vendored dependencies for both modules
+    cmds:
+      - go mod vendor
+      - cd miniapp && go mod vendor
+
+  secrets:
+    desc: Secret scan
+    cmds:
+      - ./scripts/secret-scan.sh
+
+  refs:
+    desc: Reference checkouts untouched (HEADs + tree digests)
+    cmds:
+      - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/refs-untouched.sh'
+
+  skills:
+    desc: Validate both Agent Skills
+    cmds:
+      - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/studio-skill-check.sh'
+      - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/studio-skill-links.sh'
+      - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/studio-skill-sources.sh'
+      - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/studio-skill-digest.sh --check'
+      - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/skill-check.sh'
+      - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/skill-links.sh'

@@ -105,6 +105,10 @@ type composeOptions struct {
 	staticSubjects []string
 	// sweep arms the periodic escalation recovery job (production).
 	sweep bool
+	// requirePG18 refuses a database that is not PostgreSQL 18 (production).
+	requirePG18 bool
+	// maxConns bounds the connection pool (0 keeps pgx defaults).
+	maxConns int
 }
 
 // New composes the TEST runtime: destructive reset and test principals.
@@ -122,9 +126,22 @@ func compose(ctx context.Context, dsn, slackGatewayURL string, opts composeOptio
 	if slackGatewayURL == "" {
 		return nil, errors.New("host: SLACK_BOT_GATEWAY_URL required")
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	poolCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("host: pool config: %w", err)
+	}
+	if opts.maxConns > 0 {
+		poolCfg.MaxConns = int32(opts.maxConns)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("host: pool: %w", err)
+	}
+	if opts.requirePG18 {
+		if err := requirePostgres18(ctx, pool); err != nil {
+			pool.Close()
+			return nil, err
+		}
 	}
 	fail := func(err error) (*Engine, error) {
 		pool.Close()

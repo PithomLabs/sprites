@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -21,11 +23,22 @@ func main() {
 }
 
 func run() error {
+	check := flag.Bool("check", false, "validate configuration, protected files and the database, then exit")
+	flag.Parse()
 	cfg, err := host.ServiceConfigFromEnv()
 	if err != nil {
 		return err
 	}
 	host.LogConfig(cfg)
+	if *check {
+		engine, err := host.NewService(context.Background(), cfg)
+		if err != nil {
+			return err
+		}
+		engine.Close()
+		fmt.Println("slack-ingress: check ok (configuration, protected files, PostgreSQL 18, migrations)")
+		return nil
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return host.RunService(ctx, cfg)

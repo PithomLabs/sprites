@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Create one synthetic approval through the O1(a) harness, inside the Sprite.
+set -euo pipefail
+SPRITE="${SPRITE:-hello}"
+sprite exec -s "$SPRITE" --no-stdin -- bash -lc '
+set -euo pipefail
+cd ~/slack-approvals
+set -a; . ./service.env; set +a
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+digest="$(printf "%s" "poc-live-$stamp" | sha256sum | cut -d" " -f1)"
+go run ./cmd/approval-create -confirm \
+  -approval-id "apr-live-$stamp" \
+  -subject "poc-live-$stamp" \
+  -revision 1 \
+  -digest "$digest" \
+  -risk low \
+  -approver owner'

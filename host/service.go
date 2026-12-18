@@ -7,9 +7,13 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // NewService composes the PRODUCTION ingress runtime from a validated
@@ -21,7 +25,31 @@ func NewService(ctx context.Context, sc ServiceConfig) (*Engine, error) {
 		fxApprovers:    sc.Approvers,
 		staticSubjects: sc.Approvers,
 		sweep:          true,
+		requirePG18:    true,
+		maxConns:       sc.MaxConns,
 	})
+}
+
+// requirePostgres18 refuses any database that is not PostgreSQL 18 before
+// migrations run.
+func requirePostgres18(ctx context.Context, pool *pgxpool.Pool) error {
+	var version string
+	if err := pool.QueryRow(ctx, `SELECT version()`).Scan(&version); err != nil {
+		return fmt.Errorf("host: read database version: %w", err)
+	}
+	return checkPostgres18(version)
+}
+
+// checkPostgres18 is the pure version rule.
+func checkPostgres18(version string) error {
+	if !strings.Contains(version, "PostgreSQL 18") {
+		short := version
+		if len(short) > 60 {
+			short = short[:60]
+		}
+		return fmt.Errorf("host: PostgreSQL 18 required, database reports %q", short)
+	}
+	return nil
 }
 
 // CurrentRevision reads the current subject revision of one approval.

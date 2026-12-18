@@ -29,6 +29,7 @@ func setValidServiceEnv(t *testing.T) {
 	t.Setenv("SLACK_BOT_GATEWAY_URL", "https://api.sprites.dev/v1/gateway/slack_bot/x")
 	t.Setenv("POC_PRINCIPALS", `{"U1":"owner"}`)
 	t.Setenv("POC_APPROVERS", "owner")
+	t.Setenv("SLACK_SIGNING_SECRET_FILE", "")
 }
 
 func TestServiceConfigFailsClosed(t *testing.T) {
@@ -213,5 +214,65 @@ func TestServiceHandlerSurface(t *testing.T) {
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("readyz after close = %d, want 503", rec.Code)
+	}
+}
+
+func TestSigningSecretFile(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "signing")
+	if err := os.WriteFile(file, []byte("file-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setValidServiceEnv(t)
+	t.Setenv("SLACK_SIGNING_SECRET", "")
+	t.Setenv("SLACK_SIGNING_SECRET_FILE", file)
+	cfg, err := ServiceConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SigningSecret != "file-secret" {
+		t.Fatalf("secret = %q", cfg.SigningSecret)
+	}
+	if strings.Contains(cfg.String(), "file-secret") {
+		t.Fatal("String() leaks the file secret")
+	}
+	if err := os.Chmod(file, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ServiceConfigFromEnv(); err == nil || !strings.Contains(err.Error(), "0600") {
+		t.Fatalf("mode 0644 accepted: %v", err)
+	}
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SLACK_SIGNING_SECRET_FILE", filepath.Join(dir, "missing"))
+	if _, err := ServiceConfigFromEnv(); err == nil {
+		t.Fatal("missing file accepted")
+	}
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SLACK_SIGNING_SECRET_FILE", empty)
+	if _, err := ServiceConfigFromEnv(); err == nil {
+		t.Fatal("empty file accepted")
+	}
+}
+
+func TestPostgres18VersionRule(t *testing.T) {
+	cases := []struct {
+		version string
+		wantErr bool
+	}{
+		{"PostgreSQL 18.1 on x86_64-pc-linux-gnu", false},
+		{"PostgreSQL 17.2 on x86_64-pc-linux-gnu", true},
+		{"PostgreSQL 18", false},
+		{"Neon PostgreSQL 18.0 (build abc)", false},
+		{"", true},
+	}
+	for _, tc := range cases {
+		if err := checkPostgres18(tc.version); (err != nil) != tc.wantErr {
+			t.Errorf("checkPostgres18(%q) = %v, wantErr %v", tc.version, err, tc.wantErr)
+		}
 	}
 }
