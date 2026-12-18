@@ -2,7 +2,8 @@
 # Verify the Slack app identity behind the Bot connector. Ids only: no token,
 # no secret, no app change. Runs the probe inside the Sprite.
 set -euo pipefail
-SPRITE="${SPRITE:-hello}"
+SPRITE="${1:-${SPRITE:-}}"
+[ -n "$SPRITE" ] || { echo "usage: $0 <sprite>" >&2; exit 2; }
 sprite exec -s "$SPRITE" --no-stdin -- bash -lc '
 set -euo pipefail
 cd ~/slack-approvals

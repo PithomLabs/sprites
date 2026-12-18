@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Create one synthetic approval through the O1(a) harness, inside the Sprite.
 set -euo pipefail
-SPRITE="${SPRITE:-hello}"
+SPRITE="${1:-${SPRITE:-}}"
+[ -n "$SPRITE" ] || { echo "usage: $0 <sprite>" >&2; exit 2; }
 sprite exec -s "$SPRITE" --no-stdin -- bash -lc '
 set -euo pipefail
 cd ~/slack-approvals

@@ -2,7 +2,8 @@
 # Read-only feasibility probe for the miniapps-app pivot. Ids only: no token,
 # no secret, no configuration change. Runs inside the Sprite.
 set -euo pipefail
-SPRITE="${SPRITE:-hello}"
+SPRITE="${1:-${SPRITE:-}}"
+[ -n "$SPRITE" ] || { echo "usage: $0 <sprite>" >&2; exit 2; }
 sprite exec -s "$SPRITE" --no-stdin -- bash -lc '
 set -euo pipefail
 cd ~/slack-approvals

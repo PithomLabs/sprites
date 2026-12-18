@@ -2,7 +2,8 @@
 # Generate the live evidence artifact: values only, no credentials.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-SPRITE="${SPRITE:-hello}"
+SPRITE="${1:-${SPRITE:-}}"
+[ -n "$SPRITE" ] || { echo "usage: $0 <sprite>" >&2; exit 2; }
 OUT="$ROOT/docs/live-evidence.txt"
 {
   echo "Slack Approvals - live POC evidence"

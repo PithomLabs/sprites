@@ -1,82 +1,114 @@
 version: '3'
 
 # Production and live operations. Every task is idempotent where possible and
-# fails closed; no task prints a credential.
+# fails closed; no task prints a credential. SPRITE has NO default: pass it
+# explicitly (for example SPRITE=slack-ingress) and the guard refuses hello.
 
 vars:
-  SPRITE: hello
   REMOTE_DIR: /home/sprite/slack-approvals
 
 tasks:
-  preflight:
-    desc: Validate configuration and protected files (permissions only, never contents)
+  guard:
+    desc: Require an explicit Sprite target (never hello)
+    silent: true
     cmds:
-      - ./scripts/preflight.sh
+      - |
+        if [ -z "{{.SPRITE}}" ]; then echo "SPRITE is required, for example SPRITE=slack-ingress" >&2; exit 1; fi
+        if [ "{{.SPRITE}}" = "hello" ]; then echo "this flow never targets hello" >&2; exit 1; fi
+        echo "sprite target: {{.SPRITE}}"
+
+  sprite:create:
+    desc: Create the dedicated Sprite if absent (idempotent)
+    deps: [guard]
+    cmds:
+      - sprite list | grep -qx "{{.SPRITE}}" || sprite create "{{.SPRITE}}" --skip-console
+      - echo "sprite {{.SPRITE}} present"
+
+  sprite:binary:
+    desc: Build the ingress binary on the host
+    cmds:
+      - mkdir -p bin
+      - go build -o bin/slack-ingress ./cmd/slack-ingress
+
+  sprite:credentials:
+    desc: Push the protected files and verify permissions without reading contents
+    deps: [guard]
+    cmds:
+      - ./scripts/deploy.sh credentials "{{.SPRITE}}"
+
+  sprite:sync:
+    desc: Push only the deployment artifacts (binary, runtime scripts, service.env)
+    deps: [guard, sprite:binary]
+    cmds:
+      - ./scripts/deploy.sh sync "{{.SPRITE}}"
+
+  sprite:preflight:
+    desc: Protected files plus database and configuration check in the target Sprite
+    deps: [guard]
+    cmds:
+      - ./scripts/preflight.sh "{{.SPRITE}}"
+
+  sprite:service:
+    desc: Create or restart the supervised ingress service
+    deps: [guard]
+    cmds:
+      - ./scripts/deploy.sh service "{{.SPRITE}}"
+
+  sprite:verify:
+    desc: Health, readiness and restart recovery
+    deps: [guard]
+    cmds:
+      - ./scripts/deploy.sh verify "{{.SPRITE}}"
+      - ./scripts/deploy.sh restart-recovery "{{.SPRITE}}"
+
+  sprite:url:
+    desc: Publish the Sprite URL after readiness
+    deps: [guard]
+    cmds:
+      - sprite url update --auth public -s "{{.SPRITE}}"
+
+  sprite:rollback:
+    desc: Stop the service and restore URL authentication
+    deps: [guard]
+    cmds:
+      - ./scripts/deploy.sh rollback "{{.SPRITE}}"
+
+  sprite:deploy:
+    desc: Aggregate guarded deployment (create, credentials, sync, preflight, service, verify)
+    cmds:
+      - task: sprite:create
+      - task: sprite:credentials
+      - task: sprite:sync
+      - task: sprite:preflight
+      - task: sprite:service
+      - task: sprite:verify
+
+  slack:connection:
+    desc: Resolve the Slack gateway connection inside the Sprite (ids only)
+    cmds:
+      - sprite exec -s "{{.SPRITE}}" --no-stdin -- bash -lc 'cd ~/slack-approvals && scripts/gateway-env.sh'
 
   slack:identity:
-    desc: Verify the Slack app identity behind the Bot connector (ids only, never secrets)
+    desc: Verify the Slack app identity behind the Bot connector (ids only)
     cmds:
-      - ./scripts/slack-identity.sh
+      - ./scripts/slack-identity.sh "{{.SPRITE}}"
 
   slack:feasibility:
-    desc: Read-only feasibility probe for the miniapps-app pivot (ids only, no changes)
+    desc: Read-only feasibility probe for the miniapps-app pivot (ids only)
     cmds:
-      - ./scripts/slack-feasibility.sh
-
-  deploy:
-    desc: Sync, build, install and verify the supervised ingress service
-    cmds:
-      - task: deploy:sync
-      - task: deploy:build
-      - task: deploy:service
-      - task: deploy:verify
-
-  deploy:sync:
-    desc: Sync the workspace into the Sprite
-    cmds:
-      - ./scripts/deploy.sh sync
-
-  deploy:build:
-    desc: Build the ingress binary inside the Sprite
-    cmds:
-      - ./scripts/deploy.sh build
-
-  deploy:service:
-    desc: Create or restart the supervised ingress service
-    cmds:
-      - ./scripts/deploy.sh service
-
-  deploy:verify:
-    desc: Verify health and readiness inside the Sprite
-    cmds:
-      - ./scripts/deploy.sh verify
-
-  url:publish:
-    desc: Publish the Sprite URL (explicit Owner-authorized publication)
-    cmds:
-      - sprite url update --auth public -s {{.SPRITE}}
-
-  url:restore:
-    desc: Restore the Sprite URL to the authenticated default
-    cmds:
-      - sprite url update --auth sprite -s {{.SPRITE}}
+      - ./scripts/slack-feasibility.sh "{{.SPRITE}}"
 
   approval:create:
     desc: Create one synthetic approval with the O1(a) harness
     cmds:
-      - ./scripts/approval-create.sh
+      - ./scripts/approval-create.sh "{{.SPRITE}}"
 
   live:acceptance:
     desc: Wait for and verify the Owner's approval click
     cmds:
-      - ./scripts/live-acceptance.sh
+      - ./scripts/live-acceptance.sh "{{.SPRITE}}"
 
   evidence:generate:
     desc: Generate the live evidence artifact
     cmds:
-      - ./scripts/evidence.sh
-
-  rollback:
-    desc: Stop the service and restore URL authentication
-    cmds:
-      - ./scripts/rollback.sh
+      - ./scripts/evidence.sh "{{.SPRITE}}"

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Preflight: protected-file custody and configuration, contents never read.
+# Preflight in the target Sprite: protected-file custody and configuration,
+# contents never read. Usage: preflight.sh <sprite>
 set -euo pipefail
-SPRITE="${SPRITE:-hello}"
-SECURE="${POC_SECURE_DIR:-/home/sprite/secure}"
+SPRITE="${1:?usage: preflight.sh <sprite>}"
 sprite exec -s "$SPRITE" --no-stdin -- bash -lc '
 set -euo pipefail
-dir="'"$SECURE"'"
+dir=/home/sprite/secure
 [ -d "$dir" ] || { echo "preflight: missing $dir (must be 0700)" >&2; exit 1; }
 [ "$(stat -c %a "$dir")" = "700" ] || { echo "preflight: $dir must be 0700 (is $(stat -c %a "$dir"))" >&2; exit 1; }
 for f in neon-dsn slack-signing-secret; do
@@ -14,8 +14,7 @@ for f in neon-dsn slack-signing-secret; do
   [ -r "$dir/$f" ] || { echo "preflight: $dir/$f is not readable by the service identity" >&2; exit 1; }
 done
 echo "preflight: protected files present, 0700 directory / 0600 files, readable"
-cd ~/slack-approvals
-if [ ! -f service.env ]; then scripts/sprite-env.sh; fi
+cd /home/sprite/slack-approvals
 set -a; . ./service.env; set +a
-go run ./cmd/slack-ingress -check
+/home/sprite/bin/slack-ingress -check
 '
