@@ -159,12 +159,23 @@ Class A commands, a Class B job, and a Class D flow.
 **Use the lowest class that satisfies the failure contract.** A higher class is not
 "safer"; it adds a database, a worker, a queue and a runbook.
 
-In the POC: `approval.start` and `approval.decide` are Class A commands (the latter
-delivers a decision transactionally); `approval.request` is a Class D Flow (it waits on a
-human, survives restarts and applies the decision transactionally). No Class B Miniapp
-operation is declared - the only retryable background job is host-owned escalation
-recovery. No Class C operation exists in the POC at all, and the article will not invent
-one.
+**The POC's classification** (verified against `miniapp.json` and the registrations):
+
+| Operation / component | Class | API v3 machinery |
+|---|---|---|
+| `approval.start` | **A** | `Command` + `Start` |
+| `approval.decide` | **A** | `Command` + `DeliverEvent` |
+| The approval itself | **D** | `Flow` + `Wait` + `TxApproval` + `Effect`s |
+| Slack card and final status | D context | `Effect` inside the Flow |
+| Escalation recovery | host-owned | River infrastructure - **not** a registered Class B Miniapp operation |
+| Approval status read | host/operator | direct read in the operator binary - **not** a registered API v3 `Query` |
+| Batch approval processing | **C** | **not implemented** |
+
+The central lesson: **an approval click is not itself a durable workflow.** The Class A
+Command delivers the decision transactionally; the Class D Flow owns waiting, resumption,
+revision validation and business outcome application.
+
+Execution classes belong to individual registered operations, never to the whole Miniapp.
 
 ## 4. The approval lifecycle end to end
 
