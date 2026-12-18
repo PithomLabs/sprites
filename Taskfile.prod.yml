@@ -25,10 +25,12 @@ tasks:
       - echo "sprite {{.SPRITE}} present"
 
   sprite:binary:
-    desc: Build the ingress binary on the host
+    desc: Build the ingress and operator binaries on the host
     cmds:
       - mkdir -p bin
       - go build -o bin/slack-ingress ./cmd/slack-ingress
+      - go build -o bin/approval-create ./cmd/approval-create
+      - go build -o bin/approval-inspect ./cmd/approval-inspect
 
   sprite:credentials:
     desc: Push the protected files and verify permissions without reading contents
@@ -107,6 +109,11 @@ tasks:
     desc: Create one synthetic approval with the O1(a) harness
     cmds:
       - ./scripts/approval-create.sh "{{.SPRITE}}"
+
+  approval:inspect:
+    desc: Report one approval's durable state (no wait)
+    cmds:
+      - ./scripts/approval-inspect.sh "{{.SPRITE}}" "{{.APPROVAL_ID}}"
 
   live:acceptance:
     desc: Wait for and verify the Owner's approval click

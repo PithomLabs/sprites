@@ -9,7 +9,8 @@ cd ~/slack-approvals
 set -a; . ./service.env; set +a
 stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 digest="$(printf "%s" "poc-live-$stamp" | sha256sum | cut -d" " -f1)"
-go run ./cmd/approval-create -confirm \
+run_create() { if [ -x ~/bin/approval-create ]; then ~/bin/approval-create "$@"; else go run ./cmd/approval-create "$@"; fi; }
+run_create -confirm \
   -approval-id "apr-live-$stamp" \
   -subject "poc-live-$stamp" \
   -revision 1 \

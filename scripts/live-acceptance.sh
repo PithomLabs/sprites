@@ -9,4 +9,5 @@ sprite exec -s "$SPRITE" --no-stdin -- bash -lc '
 set -euo pipefail
 cd ~/slack-approvals
 set -a; . ./service.env; set +a
-go run ./cmd/approval-inspect -approval-id "'"$APPROVAL_ID"'" -wait 120s'
+run_inspect() { if [ -x ~/bin/approval-inspect ]; then ~/bin/approval-inspect "$@"; else go run ./cmd/approval-inspect "$@"; fi; }
+run_inspect -approval-id "'"$APPROVAL_ID"'" -wait 120s'

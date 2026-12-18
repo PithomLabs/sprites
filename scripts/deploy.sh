@@ -31,9 +31,10 @@ test -r /home/sprite/secure/neon-dsn && test -r /home/sprite/secure/slack-signin
   ;;
 sync)
   sprite exec -s "$SPRITE" --no-stdin -- bash -lc "mkdir -p $REMOTE/scripts /home/sprite/bin" >/dev/null
-  sprite file push -s "$SPRITE" -p "$ROOT/bin/slack-ingress" /home/sprite/bin/slack-ingress >/dev/null
+  tar -C "$ROOT/bin" -cf - slack-ingress approval-create approval-inspect |
+    sprite exec -s "$SPRITE" --stdin -- bash -lc "mkdir -p /home/sprite/bin && tar -C /home/sprite/bin -xf - && chmod +x /home/sprite/bin/*"
   sprite file push -s "$SPRITE" -p "$ROOT/scripts/serve.sh" "$ROOT/scripts/gateway-env.sh" "$ROOT/scripts/sprite-env.sh" "$REMOTE/scripts/" >/dev/null
-  sprite exec -s "$SPRITE" --no-stdin -- bash -lc "set -e; chmod +x $REMOTE/scripts/*.sh /home/sprite/bin/slack-ingress; cd $REMOTE && scripts/sprite-env.sh"
+  sprite exec -s "$SPRITE" --no-stdin -- bash -lc "set -e; chmod +x $REMOTE/scripts/*.sh /home/sprite/bin/slack-ingress /home/sprite/bin/approval-create /home/sprite/bin/approval-inspect; cd $REMOTE && scripts/sprite-env.sh"
   ;;
 service)
   sprite exec -s "$SPRITE" --no-stdin -- bash -lc "if sprite-env services get slack-ingress >/dev/null 2>&1; then sprite-env services restart slack-ingress; else sprite-env services create slack-ingress --cmd $REMOTE/scripts/serve.sh --http-port 8080 --duration 5s; fi; sprite-env services get slack-ingress"

@@ -15,7 +15,7 @@ OUT="$ROOT/docs/live-evidence.txt"
   echo "--- approval state ---"
   sprite exec -s "$SPRITE" --no-stdin -- bash -lc '
     cd ~/slack-approvals; set -a; . ./service.env; set +a
-    go run ./cmd/approval-inspect 2>&1 || true' || true
+    if [ -x ~/bin/approval-inspect ]; then ~/bin/approval-inspect; else go run ./cmd/approval-inspect; fi 2>&1 || true' || true
 } > "$OUT"
 echo "evidence: wrote $OUT"
 sha256sum "$OUT"
