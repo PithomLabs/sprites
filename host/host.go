@@ -384,6 +384,7 @@ func createPOCTables(ctx context.Context, pool *pgxpool.Pool) error {
 			state TEXT NOT NULL,
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS approval_requests_subject ON approval_requests (subject_id)`,
 		`CREATE TABLE IF NOT EXISTS approval_approvers (
 			approval_id TEXT NOT NULL,
 			principal TEXT NOT NULL,

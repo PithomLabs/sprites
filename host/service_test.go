@@ -5,6 +5,9 @@ package host
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -120,5 +123,95 @@ VALUES ($1, 'v1:seed', 'approval.decision', 'subj', 1, $2, 'C1', 'pending')`, ma
 	}
 	if _, err := pool.Exec(ctx, `DELETE FROM approval_requests WHERE approval_id = $1`, marker); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestServiceConfigMissingDSN(t *testing.T) {
+	t.Setenv("POC_DB_DSN_FILE", "")
+	t.Setenv("TEST_DATABASE_URL", "")
+	t.Setenv("POC_DATABASE_URL", "")
+	setValidServiceEnv(t)
+	t.Setenv("POC_DB_DSN_FILE", "")
+	if _, err := ServiceConfigFromEnv(); err == nil {
+		t.Fatal("missing DSN accepted")
+	}
+}
+
+func TestCapturedLogRedaction(t *testing.T) {
+	setValidServiceEnv(t)
+	cfg, err := ServiceConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+	LogConfig(cfg)
+	line := buf.String()
+	if line == "" {
+		t.Fatal("nothing logged")
+	}
+	for _, secret := range []string{"super-secret-signing", "user:pass"} {
+		if strings.Contains(line, secret) {
+			t.Fatalf("log leaks %q: %s", secret, line)
+		}
+	}
+}
+
+func TestShutdownOrdering(t *testing.T) {
+	var order []string
+	err := shutdown(context.Background(),
+		fakeServer{onShutdown: func() { order = append(order, "http") }},
+		func() error { order = append(order, "drain"); return nil },
+		func() { order = append(order, "db") })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(order, ">"); got != "http>drain>db" {
+		t.Fatalf("order = %s, want http>drain>db", got)
+	}
+}
+
+type fakeServer struct{ onShutdown func() }
+
+func (f fakeServer) Shutdown(context.Context) error { f.onShutdown(); return nil }
+
+// TestServiceHandlerSurface covers the production mux: health, readiness, the
+// revision read, and readiness failing closed after shutdown.
+func TestServiceHandlerSurface(t *testing.T) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		t.Skipf("no disposable PostgreSQL DSN: %v", err)
+	}
+	ctx := context.Background()
+	sc := ServiceConfig{
+		DSN: dsn, SigningSecret: "secret", TeamID: "T1", ChannelID: "C1",
+		BotGatewayURL: "http://127.0.0.1:1", Principals: map[string]string{"U1": "owner"},
+		Approvers: []string{"owner"}, Addr: ":0",
+	}
+	engine, err := NewService(ctx, sc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := engine.ServiceHandler(sc)
+	for _, path := range []string{"/healthz", "/readyz"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s = %d", path, rec.Code)
+		}
+	}
+	if _, err := engine.CurrentRevision(ctx, "no-such-approval"); err == nil {
+		t.Fatal("unknown approval returned a revision")
+	}
+	if err := engine.Ping(ctx); err != nil {
+		t.Fatal(err)
+	}
+	engine.Close()
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("readyz after close = %d, want 503", rec.Code)
 	}
 }

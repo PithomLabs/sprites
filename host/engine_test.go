@@ -265,7 +265,12 @@ func TestIngressAppliesThroughEngine(t *testing.T) {
 	defer srv.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	engine, err := New(ctx, Config{DSN: dsn, SlackGatewayURL: srv.URL})
+	sc := ServiceConfig{
+		DSN: dsn, SigningSecret: "it-secret", TeamID: "T1", ChannelID: "C1",
+		BotGatewayURL: srv.URL, Principals: map[string]string{"U1": "approver"},
+		Approvers: []string{"approver"}, Addr: ":0",
+	}
+	engine, err := NewService(ctx, sc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,25 +289,12 @@ func TestIngressAppliesThroughEngine(t *testing.T) {
 	}
 	waitFor(t, "the approval binding", func() bool {
 		var n int
-		_ = engine.pool.QueryRow(ctx, `SELECT count(*) FROM miniapp_approval_bindings`).Scan(&n)
+		_ = engine.pool.QueryRow(ctx, `SELECT count(*) FROM miniapp_approval_bindings WHERE flow_key = $1`,
+			"approval-flow:"+approvalID).Scan(&n)
 		return n > 0
 	})
 
-	handler := NewIngressHandler(IngressDeps{
-		SigningSecret:   "it-secret",
-		TeamID:          "T1",
-		AllowedChannels: map[string]bool{"C1": true},
-		Principals:      map[string]string{"U1": "approver"},
-		Revision: func(ctx context.Context, id string) (int64, error) {
-			var rev int64
-			err := engine.pool.QueryRow(ctx, `SELECT subject_revision FROM approval_requests WHERE approval_id = $1`, id).Scan(&rev)
-			return rev, err
-		},
-		Decide: func(ctx context.Context, principal string, in miniapp.DecideInput) (string, error) {
-			return engine.RunDecide(ctx, principal, in)
-		},
-		Now: time.Now,
-	})
+	handler := engine.ServiceHandler(sc)
 	payload := fmt.Sprintf(`{"type":"block_actions","team":{"id":"T1"},"channel":{"id":"C1"},"user":{"id":"U1"},"actions":[{"action_id":"approve","value":%q,"action_ts":"1700000000.0001"}]}`, approvalID)
 	body := url.Values{"payload": {payload}}.Encode()
 	ts, sig := sign("it-secret", time.Now(), body)
@@ -522,7 +514,7 @@ func seedExpiredApproval(t *testing.T, ctx context.Context, engine *Engine, id s
 	t.Helper()
 	if _, err := engine.pool.Exec(ctx, `INSERT INTO approval_requests
 (approval_id, exec_ref, signal, subject_id, subject_revision, subject_digest, channel_id, state)
-VALUES ($1, 'v1:seed', 'approval.decision', 'subj', 1, $2, 'C1', 'pending')`, id, strings.Repeat("d", 64)); err != nil {
+VALUES ($1, 'v1:seed', 'approval.decision', $1, 1, $2, 'C1', 'pending')`, id, strings.Repeat("d", 64)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := engine.pool.Exec(ctx, `INSERT INTO miniapp_wait_expiries
@@ -534,5 +526,57 @@ VALUES ($1, 'v1:seed', 'approval.decision', 'subj', 1, $2, 'C1', 'pending')`, id
 (tenant_id, id, kind, version, status, next_step, attempts, input)
 VALUES ($1, $2, 'approval.request', '1', 'failed', 0, 0, '\x')`, Tenant, "approval-flow:"+id); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestCreateApprovalConverges proves the Owner-controlled creation harness: a
+// second start for the same subject returns the first execution and creates no
+// second approval or approver set.
+func TestCreateApprovalConverges(t *testing.T) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		t.Skipf("no disposable PostgreSQL DSN: %v", err)
+	}
+	double := &slackDouble{}
+	srv := httptest.NewServer(double.handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	engine, err := New(ctx, Config{DSN: dsn, SlackGatewayURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	subject := "subj-create-" + time.Now().UTC().Format("150405.000000")
+	first := CreateApprovalInput{
+		ApprovalID: "apr-create-1-" + subject, SubjectID: subject, Revision: 1,
+		Digest: strings.Repeat("f", 64), Risk: "low", ChannelID: "C1", Approvers: []string{"approver"},
+	}
+	ref1, created, err := engine.CreateApproval(ctx, first)
+	if err != nil || !created {
+		t.Fatalf("first create: created=%v err=%v", created, err)
+	}
+	second := first
+	second.ApprovalID = "apr-create-2-" + subject
+	ref2, created, err := engine.CreateApproval(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("duplicate start created a second approval")
+	}
+	if ref2 != ref1 {
+		t.Fatalf("exec refs differ: %s vs %s", ref1, ref2)
+	}
+	var approvals, approvers int
+	if err := engine.pool.QueryRow(ctx, `SELECT count(*) FROM approval_requests WHERE subject_id = $1`, subject).Scan(&approvals); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.pool.QueryRow(ctx, `SELECT count(*) FROM approval_approvers WHERE approval_id = $1`, first.ApprovalID).Scan(&approvers); err != nil {
+		t.Fatal(err)
+	}
+	if approvals != 1 || approvers != 1 {
+		t.Fatalf("approvals=%d approvers=%d, want 1/1", approvals, approvers)
 	}
 }
