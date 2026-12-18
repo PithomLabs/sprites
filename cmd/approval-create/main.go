@@ -39,7 +39,6 @@ func run() error {
 	revision := flag.Int64("revision", 0, "subject revision (required, positive)")
 	digest := flag.String("digest", "", "subject sha256 hex digest (required)")
 	risk := flag.String("risk", "unspecified", "risk label shown on the card")
-	channel := flag.String("channel", "", "Slack channel id (default POC_CHANNEL_ID)")
 	confirm := flag.Bool("confirm", false, "explicit Owner/operator confirmation")
 	flag.Var(&approvers, "approver", "approver principal (repeatable, required)")
 	flag.Parse()
@@ -51,10 +50,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	ch := *channel
-	if ch == "" {
-		ch = cfg.ChannelID
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	engine, err := host.NewService(ctx, cfg)
@@ -64,7 +59,8 @@ func run() error {
 	defer engine.Close()
 	ref, created, err := engine.CreateApproval(ctx, host.CreateApprovalInput{
 		ApprovalID: *approvalID, SubjectID: *subject, Revision: *revision,
-		Digest: *digest, Risk: *risk, ChannelID: ch, Approvers: approvers,
+		Digest: *digest, Risk: *risk, ChannelID: cfg.ChannelID,
+		AllowedChannel: cfg.ChannelID, Approvers: approvers,
 	})
 	if err != nil {
 		return err

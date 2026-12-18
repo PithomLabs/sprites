@@ -551,7 +551,7 @@ func TestCreateApprovalConverges(t *testing.T) {
 	subject := "subj-create-" + time.Now().UTC().Format("150405.000000")
 	first := CreateApprovalInput{
 		ApprovalID: "apr-create-1-" + subject, SubjectID: subject, Revision: 1,
-		Digest: strings.Repeat("f", 64), Risk: "low", ChannelID: "C1", Approvers: []string{"approver"},
+		Digest: strings.Repeat("f", 64), Risk: "low", ChannelID: "C1", AllowedChannel: "C1", Approvers: []string{"approver"},
 	}
 	ref1, created, err := engine.CreateApproval(ctx, first)
 	if err != nil || !created {
@@ -578,5 +578,116 @@ func TestCreateApprovalConverges(t *testing.T) {
 	}
 	if approvals != 1 || approvers != 1 {
 		t.Fatalf("approvals=%d approvers=%d, want 1/1", approvals, approvers)
+	}
+}
+
+// TestCreateApprovalApproverUpdates proves FR-3: repeated starts merge
+// approvers idempotently and never change approval identity or state.
+func TestCreateApprovalApproverUpdates(t *testing.T) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		t.Skipf("no disposable PostgreSQL DSN: %v", err)
+	}
+	double := &slackDouble{}
+	srv := httptest.NewServer(double.handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	engine, err := New(ctx, Config{DSN: dsn, SlackGatewayURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	subject := "subj-upd-" + time.Now().UTC().Format("150405.000000")
+	base := CreateApprovalInput{
+		ApprovalID: "apr-upd-1-" + subject, SubjectID: subject, Revision: 1,
+		Digest: strings.Repeat("a", 64), Risk: "low", ChannelID: "C1",
+		AllowedChannel: "C1", Approvers: []string{"alice"},
+	}
+	ref1, created, err := engine.CreateApproval(ctx, base)
+	if err != nil || !created {
+		t.Fatalf("first: created=%v err=%v", created, err)
+	}
+	second := base
+	second.ApprovalID = "apr-upd-2-" + subject
+	second.Approvers = []string{"alice", "bob"}
+	ref2, created, err := engine.CreateApproval(ctx, second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created || ref2 != ref1 {
+		t.Fatalf("repeat: created=%v ref=%s, want converged %s", created, ref2, ref1)
+	}
+	// A repeat that names only alice preserves bob and never duplicates.
+	third := second
+	third.Approvers = []string{"alice"}
+	if _, _, err := engine.CreateApproval(ctx, third); err != nil {
+		t.Fatal(err)
+	}
+	// Duplicate names in one call stay one row.
+	fourth := third
+	fourth.Approvers = []string{"alice", "alice", "bob"}
+	if _, _, err := engine.CreateApproval(ctx, fourth); err != nil {
+		t.Fatal(err)
+	}
+
+	var approvers int
+	if err := engine.pool.QueryRow(ctx, `SELECT count(*) FROM approval_approvers WHERE approval_id = $1`, base.ApprovalID).Scan(&approvers); err != nil {
+		t.Fatal(err)
+	}
+	if approvers != 2 {
+		t.Fatalf("approvers = %d, want 2 (alice, bob merged)", approvers)
+	}
+	var storedID, storedRef, state string
+	var revision int64
+	if err := engine.pool.QueryRow(ctx, `SELECT approval_id, exec_ref, state, subject_revision FROM approval_requests WHERE subject_id = $1`, subject).
+		Scan(&storedID, &storedRef, &state, &revision); err != nil {
+		t.Fatal(err)
+	}
+	if storedID != base.ApprovalID || storedRef != ref1 || state != "pending" || revision != 1 {
+		t.Fatalf("identity/state changed: id=%s ref=%s state=%s rev=%d", storedID, storedRef, state, revision)
+	}
+}
+
+// TestCreateApprovalChannelMismatch proves FR-4: a channel other than the
+// configured ingress channel cannot create an approval ingress would reject.
+func TestCreateApprovalChannelMismatch(t *testing.T) {
+	dsn, err := DSNFromEnv()
+	if err != nil {
+		t.Skipf("no disposable PostgreSQL DSN: %v", err)
+	}
+	double := &slackDouble{}
+	srv := httptest.NewServer(double.handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	engine, err := New(ctx, Config{DSN: dsn, SlackGatewayURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engine.Close()
+
+	subject := "subj-chan-" + time.Now().UTC().Format("150405.000000")
+	if _, _, err := engine.CreateApproval(ctx, CreateApprovalInput{
+		ApprovalID: "apr-chan-" + subject, SubjectID: subject, Revision: 1,
+		Digest: strings.Repeat("b", 64), Risk: "low", ChannelID: "C-other",
+		AllowedChannel: "C1", Approvers: []string{"approver"},
+	}); err == nil {
+		t.Fatal("mismatched channel accepted")
+	}
+	if _, _, err := engine.CreateApproval(ctx, CreateApprovalInput{
+		ApprovalID: "apr-chan2-" + subject, SubjectID: subject, Revision: 1,
+		Digest: strings.Repeat("b", 64), Risk: "low", ChannelID: "C1",
+		AllowedChannel: "", Approvers: []string{"approver"},
+	}); err == nil {
+		t.Fatal("empty allowed channel accepted")
+	}
+	var n int
+	if err := engine.pool.QueryRow(ctx, `SELECT count(*) FROM approval_requests WHERE subject_id = $1`, subject).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("approval rows = %d, want 0", n)
 	}
 }

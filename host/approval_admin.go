@@ -7,6 +7,7 @@ package host
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/PithomLabs/sprites/miniapp"
 	"github.com/jackc/pgx/v5"
@@ -20,24 +21,40 @@ type CreateApprovalInput struct {
 	Digest     string
 	Risk       string
 	ChannelID  string
-	Approvers  []string
+	// AllowedChannel is the configured ingress channel. A request for any
+	// other channel (or an empty one) is refused before an approval exists,
+	// so ingress can never reject an approval this harness created.
+	AllowedChannel string
+	Approvers      []string
 }
 
 // CreateApproval invokes approval.start and records the approvers. Duplicate
 // starts converge: the command's logical key is the subject, so a second call
-// returns the first execution and creates no second approval. created reports
-// whether this call owns the new approval.
+// returns the first execution and creates no second approval. Approvers are
+// merged idempotently on every call; approval identity and workflow state are
+// never changed by a repeat. created reports whether this call owns the new
+// approval.
 func (e *Engine) CreateApproval(ctx context.Context, in CreateApprovalInput) (execRef string, created bool, err error) {
 	if in.ApprovalID == "" || in.SubjectID == "" || in.ChannelID == "" || in.Digest == "" || in.Revision < 1 || len(in.Approvers) == 0 {
 		return "", false, errors.New("host: approval id, subject, channel, digest, positive revision and at least one approver are required")
 	}
+	if in.AllowedChannel == "" {
+		return "", false, errors.New("host: the configured ingress channel is required")
+	}
+	if in.ChannelID != in.AllowedChannel {
+		return "", false, fmt.Errorf("host: channel %q is not the configured ingress channel %q", in.ChannelID, in.AllowedChannel)
+	}
+
 	// Converge before Start: a subject already has exactly one approval (the
 	// unique index is the race backstop), and execa refuses conflicting input
 	// under one logical key.
-	var storedRef string
+	var storedID, storedRef string
 	err = e.pool.QueryRow(ctx,
-		`SELECT exec_ref FROM approval_requests WHERE subject_id = $1`, in.SubjectID).Scan(&storedRef)
+		`SELECT approval_id, exec_ref FROM approval_requests WHERE subject_id = $1`, in.SubjectID).Scan(&storedID, &storedRef)
 	if err == nil {
+		if err := e.addApprovers(ctx, storedID, in.Approvers); err != nil {
+			return "", false, err
+		}
 		return storedRef, false, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
@@ -50,12 +67,30 @@ func (e *Engine) CreateApproval(ctx context.Context, in CreateApprovalInput) (ex
 	if err != nil {
 		return "", false, err
 	}
-	for _, approver := range in.Approvers {
-		if _, err := e.pool.Exec(ctx,
-			`INSERT INTO approval_approvers (approval_id, principal) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
-			in.ApprovalID, approver); err != nil {
-			return "", false, err
-		}
+	if err := e.addApprovers(ctx, in.ApprovalID, in.Approvers); err != nil {
+		return "", false, err
 	}
 	return ref, true, nil
+}
+
+// addApprovers merges approvers idempotently in one transaction: the primary
+// key (approval_id, principal) prevents duplicates, and an existing approver
+// is never removed.
+func (e *Engine) addApprovers(ctx context.Context, approvalID string, approvers []string) error {
+	tx, err := e.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	for _, approver := range approvers {
+		if approver == "" {
+			return errors.New("host: empty approver")
+		}
+		if _, err := tx.Exec(ctx,
+			`INSERT INTO approval_approvers (approval_id, principal) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+			approvalID, approver); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
