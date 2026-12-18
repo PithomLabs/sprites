@@ -93,6 +93,11 @@ tasks:
     cmds:
       - ./scripts/slack-identity.sh "{{.SPRITE}}"
 
+  slack:app-surface:
+    desc: Prove what the API can about Socket Mode and Event Subscriptions (ids only)
+    cmds:
+      - ./scripts/slack-app-surface.sh "{{.SPRITE}}"
+
   slack:feasibility:
     desc: Read-only feasibility probe for the miniapps-app pivot (ids only)
     cmds:
