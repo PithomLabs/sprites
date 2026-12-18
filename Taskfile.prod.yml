@@ -18,6 +18,11 @@ tasks:
     cmds:
       - ./scripts/slack-identity.sh
 
+  slack:feasibility:
+    desc: Read-only feasibility probe for the miniapps-app pivot (ids only, no changes)
+    cmds:
+      - ./scripts/slack-feasibility.sh
+
   deploy:
     desc: Sync, build, install and verify the supervised ingress service
     cmds:
