@@ -2,20 +2,9 @@
 
 *A reference for developers and operators.*
 
-An approval looks like a function call and behaves like a small workflow. Someone
-requests a decision, a human takes minutes or hours to make it, the process may restart
-in between, and the final state change must happen exactly once. Most Go services
-reimplement that workflow before they write a line of business code: a queue, a state
-table, retry logic, a lock around the final update, and an operator runbook for when the
-queue backs up.
+An approval looks like a function call and behaves like a small workflow. Someone requests a decision, a human takes minutes or hours to make it, the process may restart in between, and the final state change must happen exactly once. Most Go services reimplement that workflow before they write a line of business code: a queue, a state table, retry logic, a lock around the final update, and an operator runbook for when the queue backs up.
 
-Miniapp Studio API v3 reverses the default. The Miniapp *declares* its business
-operations and their consequences; the framework owns delivery, durability,
-authorization, retries, reconciliation and recovery. This reference explains that
-division using the Slack Approvals POC - a durable, human-in-the-loop approval driven
-from Slack - and the framework's actual API v3 surface. It is written for two readers:
-the developer deciding what to declare, and the operator deciding what to run, watch and
-recover.
+Miniapp Studio API v3 reverses the default. The Miniapp *declares* its business operations and their consequences; the framework owns delivery, durability, authorization, retries, reconciliation and recovery. This reference explains that division using the Slack Approvals POC - a durable, human-in-the-loop approval driven from Slack - and the framework's actual API v3 surface. It is written for two readers: the developer deciding what to declare, and the operator deciding what to run, watch and recover.
 
 ## Contents
 
@@ -37,18 +26,11 @@ recover.
 
 Three layers, with sharp responsibilities:
 
-- **The Miniapp** declares business meaning: operations, permissions, logical keys,
-  provider capabilities, effect sites, signals and approvals. It is pure Go plus the
-  `sdk` package.
-- **The engine** (the `runtime` module) executes those declarations: transactions,
-  durable steps, effect journaling, signal delivery, retries, leases, fencing.
-- **The host** wires the engine to a deployment: database pool, River client, connector
-  transports, workers, HTTP ingress, configuration and lifecycle.
+- **The Miniapp** declares business meaning: operations, permissions, logical keys, provider capabilities, effect sites, signals and approvals. It is pure Go plus the `sdk` package.
+- **The engine** (the `runtime` module) executes those declarations: transactions, durable steps, effect journaling, signal delivery, retries, leases, fencing.
+- **The host** wires the engine to a deployment: database pool, River client, connector transports, workers, HTTP ingress, configuration and lifecycle.
 
-The Miniapp never opens a queue, never holds a provider credential, and never decides
-when to retry. The host never implements business rules. A useful test for where code
-belongs: if it would still be true for a different provider or a different company, it
-is likely framework or host; if it names the business decision, it is Miniapp.
+The Miniapp never opens a queue, never holds a provider credential, and never decides when to retry. The host never implements business rules. A useful test for where code belongs: if it would still be true for a different provider or a different company, it is likely framework or host; if it names the business decision, it is Miniapp.
 
 ## 2. The API v3 surface
 
@@ -58,8 +40,7 @@ A Miniapp starts with one shell:
 var App = sdk.New("slack-approvals")
 ```
 
-Operations are registered with `Query`, `Command`, `Job`, `Batch` and `Flow`. Every
-registration takes a `Spec`:
+Operations are registered with `Query`, `Command`, `Job`, `Batch` and `Flow`. Every registration takes a `Spec`:
 
 ```go
 type Spec[I any] struct {
@@ -71,15 +52,9 @@ type Spec[I any] struct {
 }
 ```
 
-The SDK validates at registration time and panics on violations - a missing
-permission, a non-positive async version, `Unkeyed()` on a non-Query, or a Class A
-operation that declares provider capabilities. That last rule is structural: provider
-work starts at Class B.
+The SDK validates at registration time and panics on violations - a missing permission, a non-positive async version, `Unkeyed()` on a non-Query, or a Class A operation that declares provider capabilities. That last rule is structural: provider work starts at Class B.
 
-A read-only `Query` may be `Unkeyed()`; every other operation needs a `LogicalKey`.
-The key is the identity of the business operation: retries and duplicate submissions with
-the same key converge on one execution, and the same key with different input is
-refused as a conflict rather than silently re-executed.
+A read-only `Query` may be `Unkeyed()`; every other operation needs a `LogicalKey`. The key is the identity of the business operation: retries and duplicate submissions with the same key converge on one execution, and the same key with different input is refused as a conflict rather than silently re-executed.
 
 Provider access is typed, never a raw HTTP client. Reads are `ReadCapability`:
 
@@ -101,9 +76,7 @@ type Capability[Request, Response any] interface {
 }
 ```
 
-`Connection` is the framework-owned provider transport. The adapter makes requests
-through it; it does not construct its own HTTP client, and the Miniapp never sees a
-credential.
+`Connection` is the framework-owned provider transport. The adapter makes requests through it; it does not construct its own HTTP client, and the Miniapp never sees a credential.
 
 Inside handlers, the verbs are explicit:
 
@@ -118,34 +91,17 @@ Inside handlers, the verbs are explicit:
 
 ### Deriving the contract
 
-Operations are declarative, so the contract is derived, not written. The manifest
-(`miniapp.json`) declares the Miniapp id, the owner, the workflows (class, files,
-substrate, database, role, target, isolation), the allowed modules and the derived
-contract. `studio contract check` compares the declared contract with what the source
-actually registers and reports `MATCH` or `MISMATCH`; `--emit-derived` prints the exact
-block to paste deliberately after a real change.
+Operations are declarative, so the contract is derived, not written. The manifest (`miniapp.json`) declares the Miniapp id, the owner, the workflows (class, files, substrate, database, role, target, isolation), the allowed modules and the derived contract. `studio contract check` compares the declared contract with what the source actually registers and reports `MATCH` or `MISMATCH`; `--emit-derived` prints the exact block to paste deliberately after a real change.
 
-The extractor reads the **registered handler literal**: operations, permissions,
-logical-key fingerprints, versions, `Uses`, and sites for `Load`, `Effect`, `Tx`,
-`Wait`, `Sleep` and `Start`. It does not derive `LoadAs` or `WaitAs` sites - a detail
-that shapes handler design (if a site must appear in the contract, use the base verb).
+The extractor reads the **registered handler literal**: operations, permissions, logical-key fingerprints, versions, `Uses`, and sites for `Load`, `Effect`, `Tx`, `Wait`, `Sleep` and `Start`. It does not derive `LoadAs` or `WaitAs` sites - a detail that shapes handler design (if a site must appear in the contract, use the base verb).
 
-Admission then checks the things a compiler cannot: that imports stay inside the
-Miniapp allow-list, that each workflow's files are bound to the class they declare and
-carry the expected runner evidence, that role/target combinations are authorized, that
-the database substrate is supported, that Class D workflows name crash tests, and that
-connector descriptors are complete. A contract mismatch on a pristine copy is a
-framework defect, never something to hand-edit away.
+Admission then checks the things a compiler cannot: that imports stay inside the Miniapp allow-list, that each workflow's files are bound to the class they declare and carry the expected runner evidence, that role/target combinations are authorized, that the database substrate is supported, that Class D workflows name crash tests, and that connector descriptors are complete. A contract mismatch on a pristine copy is a framework defect, never something to hand-edit away.
 
-Sites are stable literal names. The runtime uses them to replay a handler deterministically
-after a crash: a replayed `Effect` returns its recorded result instead of calling the
-provider again, which is why handlers must treat verb results as recorded-or-fresh JSON
-and why dynamic site names are refused.
+Sites are stable literal names. The runtime uses them to replay a handler deterministically after a crash: a replayed `Effect` returns its recorded result instead of calling the provider again, which is why handlers must treat verb results as recorded-or-fresh JSON and why dynamic site names are refused.
 
 ## 3. Execution classes A-D
 
-The class is a property of an **operation**, not of a Miniapp. One Miniapp may register
-Class A commands, a Class B job, and a Class D flow.
+The class is a property of an **operation**, not of a Miniapp. One Miniapp may register Class A commands, a Class B job, and a Class D flow.
 
 | | A - ordinary operation | B - simple background job | C - bounded multi-step | D - durable business workflow |
 |---|---|---|---|---|
@@ -156,8 +112,7 @@ Class A commands, a Class B job, and a Class D flow.
 | Required tests | unit, contract, authorization probes, idempotency replay | enqueue atomicity, retry, terminal failure, duplicate collapse | per-record resume, partial-failure policy | checkpoint recovery, fencing, no repeated confirmed effects |
 | Typical use | validate input, read a record, create one record, start a workflow | send one notification, process one webhook, sync one record | import or reconcile many records | approvals, multi-stage business processes |
 
-**Use the lowest class that satisfies the failure contract.** A higher class is not
-"safer"; it adds a database, a worker, a queue and a runbook.
+**Use the lowest class that satisfies the failure contract.** A higher class is not "safer"; it adds a database, a worker, a queue and a runbook.
 
 **The POC's classification** (verified against `miniapp.json` and the registrations):
 
@@ -171,9 +126,7 @@ Class A commands, a Class B job, and a Class D flow.
 | Approval status read | host/operator | direct read in the operator binary - **not** a registered API v3 `Query` |
 | Batch approval processing | **C** | **not implemented** |
 
-The central lesson: **an approval click is not itself a durable workflow.** The Class A
-Command delivers the decision transactionally; the Class D Flow owns waiting, resumption,
-revision validation and business outcome application.
+The central lesson: **an approval click is not itself a durable workflow.** The Class A Command delivers the decision transactionally; the Class D Flow owns waiting, resumption, revision validation and business outcome application.
 
 Execution classes belong to individual registered operations, never to the whole Miniapp.
 
@@ -227,34 +180,23 @@ WHERE approval_id = $1 AND state = 'pending' AND $2 <> ''`, in.ApprovalID, newSt
 })
 ```
 
-The `UPDATE` guard is defense in depth. The guarantee is the engine's lock-and-compare
-around the accepted decision.
+The `UPDATE` guard is defense in depth. The guarantee is the engine's lock-and-compare around the accepted decision.
 
 ## 4.1 The Flow authoring subset
 
 Flows are translated and verified before they run, against a deliberately small subset:
 
-- Straight-line statements plus exactly `if err != nil { return ... }`. No `for`,
-  `range`, `switch`, `select`, `goto`, labels, `go` or `defer`.
-- Verbs are recognized only in the **registered literal**, with literal site names;
-  a helper hides the verb from the extractor.
-- Capability and signal references must resolve to literals in the same file, and a
-  signal must be declared in the file that registers the Flow.
-- Handlers may not read package variables, may not read the database inside `Load`,
-  and may chain at most one method level on the verb-fn handle
-  (`w.DB().Exec`, `w.DB().QueryRow`).
-- `WaitAs` is runtime-only: the translator accepts `Wait`, so the decided value is
-  consumed as a validated string.
+- Straight-line statements plus exactly `if err != nil { return ... }`. No `for`, `range`, `switch`, `select`, `goto`, labels, `go` or `defer`.
+- Verbs are recognized only in the **registered literal**, with literal site names; a helper hides the verb from the extractor.
+- Capability and signal references must resolve to literals in the same file, and a signal must be declared in the file that registers the Flow.
+- Handlers may not read package variables, may not read the database inside `Load`, and may chain at most one method level on the verb-fn handle (`w.DB().Exec`, `w.DB().QueryRow`).
+- `WaitAs` is runtime-only: the translator accepts `Wait`, so the decided value is consumed as a validated string.
 
-The practical consequences: put start-time data in the operation input instead of
-re-reading it; keep decisions in a wire format the authorizer validates; keep every
-verb visible in the registration; and run the translator early - a runtime API existing
-does not make it expressible in a Flow.
+The practical consequences: put start-time data in the operation input instead of re-reading it; keep decisions in a wire format the authorizer validates; keep every verb visible in the registration; and run the translator early - a runtime API existing does not make it expressible in a Flow.
 
 ## 5. Delivery and resume
 
-Signal delivery goes through the Writer, which means it composes with the business
-transaction:
+Signal delivery goes through the Writer, which means it composes with the business transaction:
 
 - `DeliverEvent(w, execRef, site, signal, eventID, value)` requires a stable event ID. The POC derives it from the Slack user, the approval and the interaction timestamp - never the button's `action_id`, which identifies a button rather than a click.
 - Delivery validates the signal's permission, runs its authorizer, checks the one-shot identity and writes the signal row; the Flow resume is enqueued in the same transaction. There is no lost-wakeup window and no "delivered but not queued" state.
@@ -294,13 +236,7 @@ Two application roles:
 
 The dependency direction is one-way: 2a proposes through declared operations, 2b executes. A shared rule lives in 2b only.
 
-How they cooperate: 2a turns ambiguous input into a typed, proposed request; the framework
-validates and hands it to 2b; 2b performs exactly one deterministic operation - a
-transaction, a capability call, a journal entry, an outcome - and returns the outcome as
-data. 2a may continue the conversation with that data, but it can never "fix" a durable
-decision by writing around 2b. The UI/edge role is non-authoritative ingress and
-presentation, and the framework itself is not a numbered role and never sits in the
-authority chain.
+How they cooperate: 2a turns ambiguous input into a typed, proposed request; the framework validates and hands it to 2b; 2b performs exactly one deterministic operation - a transaction, a capability call, a journal entry, an outcome - and returns the outcome as data. 2a may continue the conversation with that data, but it can never "fix" a durable decision by writing around 2b. The UI/edge role is non-authoritative ingress and presentation, and the framework itself is not a numbered role and never sits in the authority chain.
 
 Authorization is layered, and each layer answers a different question:
 
@@ -396,7 +332,7 @@ Then the gates:
 | `refs:untouched` | reference repositories unchanged |
 | `live:click` | the Owner-authorized live interaction |
 
- Each gate has an exact command and environment; evidence is an artifact, and an independent reviewer reproduces the gates before acceptance. A green offline suite never implies a live lane passed.
+Each gate has an exact command and environment; evidence is an artifact, and an independent reviewer reproduces the gates before acceptance. A green offline suite never implies a live lane passed.
 
 ## 11. Anti-patterns and lessons learned
 
