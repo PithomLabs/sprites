@@ -19,7 +19,7 @@ import (
 func setValidServiceEnv(t *testing.T) {
 	t.Helper()
 	dsnFile := filepath.Join(t.TempDir(), "dsn")
-	if err := os.WriteFile(dsnFile, []byte("postgres://user:pass@127.0.0.1:5432/db"), 0o600); err != nil {
+	if err := os.WriteFile(dsnFile, []byte("postgres://127.0.0.1:5432/db"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("POC_DB_DSN_FILE", dsnFile)

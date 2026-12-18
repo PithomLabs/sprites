@@ -60,3 +60,32 @@ tasks:
       - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/studio-skill-digest.sh --check'
       - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/skill-check.sh'
       - '{{.SIDEKICK}}/../sprites/slack-poc/scripts/skill-links.sh'
+
+  publish:scan:
+    desc: Comprehensive secrets scan (worktree, staged, complete history)
+    cmds:
+      - ./scripts/publish-scan.sh
+
+  publish:remote:
+    desc: Verify or create the GitHub remote (public, idempotent)
+    cmds:
+      - ./scripts/publish-remote.sh
+
+  publish:push:
+    desc: Push the current branch without force
+    deps: [publish:scan]
+    cmds:
+      - ./scripts/publish-push.sh
+
+  publish:verify:
+    desc: Verify the remote HEAD and tree match local
+    cmds:
+      - ./scripts/publish-verify.sh
+
+  publish:
+    desc: Scan, set the remote, push and verify
+    cmds:
+      - task: publish:scan
+      - task: publish:remote
+      - task: publish:push
+      - task: publish:verify
